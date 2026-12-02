@@ -1,0 +1,42 @@
+---
+- name: Ensure namespace exists
+  k8s:
+    state: present
+    definition: {apiVersion: v1, kind: Namespace, metadata: {name: "{{ namespace }}"}}
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+  when: not non_admin_user | bool
+
+- name: Deploy document service resources
+  k8s:
+    state: present
+    definition: "{{ lookup('template', 'manifest.yml.j2') | from_yaml_all | list }}"
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+  no_log: true
+
+- name: Wait for documents database
+  k8s_info:
+    kind: Pod
+    namespace: "{{ namespace }}"
+    label_selectors: ["app={{ app_name }}-postgresql"]
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+  register: database_pod
+  until: database_pod.resources | length == 1 and database_pod.resources[0].status.containerStatuses[0].ready | default(false)
+  retries: 30
+  delay: 10
+
+- name: Seed deterministic documents
+  kubernetes.core.k8s_exec:
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+    namespace: "{{ namespace }}"
+    pod: "{{ database_pod.resources[0].metadata.name }}"
+    container: postgresql
+    command: >-
+      /bin/sh -ec "psql -v ON_ERROR_STOP=1 -U \"$POSTGRESQL_USER\" -d \"$POSTGRESQL_DATABASE\" -c \"CREATE TABLE IF NOT EXISTS documents (document_id text PRIMARY KEY, version integer NOT NULL, content text NOT NULL); INSERT INTO documents VALUES ('document-1001',1,'alpha'),('document-1002',2,'bravo'),('document-1003',1,'charlie') ON CONFLICT (document_id) DO NOTHING;\""

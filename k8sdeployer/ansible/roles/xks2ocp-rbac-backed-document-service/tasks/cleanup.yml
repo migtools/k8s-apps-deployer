@@ -1,0 +1,21 @@
+---
+- name: Delete document service resources
+  k8s:
+    state: absent
+    definition: "{{ lookup('template', 'manifest.yml.j2') | from_yaml_all | list }}"
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+
+- name: Remove namespace
+  k8s:
+    state: absent
+    api_version: v1
+    kind: Namespace
+    name: "{{ namespace }}"
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+    wait: true
+    wait_timeout: 600
+  when: not non_admin_user | bool
