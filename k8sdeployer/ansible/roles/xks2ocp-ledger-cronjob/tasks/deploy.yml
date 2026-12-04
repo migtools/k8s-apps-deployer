@@ -1,0 +1,42 @@
+---
+- name: Ensure namespace exists
+  k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: "{{ namespace }}"
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+  when: not non_admin_user | bool
+- name: Deploy ledger resources
+  k8s:
+    state: present
+    definition: "{{ lookup('template', 'manifest.yml.j2') | from_yaml_all | list }}"
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+- name: Wait for ledger PostgreSQL
+  k8s_info:
+    kind: Pod
+    namespace: "{{ namespace }}"
+    label_selectors: ["app={{ app_name }}-postgresql"]
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+  register: database_pod
+  until: database_pod.resources | length == 1 and database_pod.resources[0].status.containerStatuses[0].ready | default(false)
+  retries: 30
+  delay: 10
+- name: Seed deterministic ledger data
+  kubernetes.core.k8s_exec:
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+    namespace: "{{ namespace }}"
+    pod: "{{ database_pod.resources[0].metadata.name }}"
+    container: postgresql
+    command: >-
+      /bin/sh -ec "psql -v ON_ERROR_STOP=1 -U \"$POSTGRESQL_USER\" -d \"$POSTGRESQL_DATABASE\" -c \"CREATE TABLE IF NOT EXISTS ledger (entry_id text PRIMARY KEY, amount_cents integer NOT NULL, signature text NOT NULL); INSERT INTO ledger VALUES ('ledger-1001',1250,'sig-a'),('ledger-1002',4599,'sig-b'),('ledger-1003',799,'sig-c') ON CONFLICT (entry_id) DO NOTHING;\""

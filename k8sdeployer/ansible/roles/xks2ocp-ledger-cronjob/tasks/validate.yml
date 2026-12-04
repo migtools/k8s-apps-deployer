@@ -1,0 +1,28 @@
+---
+- name: Verify ledger CronJob policy
+  k8s_info:
+    kind: CronJob
+    namespace: "{{ namespace }}"
+    name: "{{ app_name }}"
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+  register: cronjob
+- assert:
+    that:
+      - cronjob.resources | length == 1
+      - cronjob.resources[0].spec.concurrencyPolicy == 'Forbid'
+      - cronjob.resources[0].spec.successfulJobsHistoryLimit == 3
+- name: Verify seeded ledger rows through PostgreSQL
+  kubernetes.core.k8s_exec:
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+    namespace: "{{ namespace }}"
+    pod: "{{ app_name }}-postgresql-0"
+    container: postgresql
+    command: /bin/sh -ec 'psql -tA -U "$POSTGRESQL_USER" -d "$POSTGRESQL_DATABASE" -c "SELECT count(*) FROM ledger WHERE entry_id IN (''ledger-1001'',''ledger-1002'',''ledger-1003'');"'
+  register: ledger_count
+  changed_when: false
+- assert:
+    that: [ledger_count.stdout | trim == '3']

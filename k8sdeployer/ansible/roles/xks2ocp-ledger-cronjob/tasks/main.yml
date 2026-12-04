@@ -1,0 +1,7 @@
+---
+- import_tasks: cleanup.yml
+  when: with_cleanup | bool
+- import_tasks: deploy.yml
+  when: with_deploy | bool
+- import_tasks: validate.yml
+  when: with_validate | bool
