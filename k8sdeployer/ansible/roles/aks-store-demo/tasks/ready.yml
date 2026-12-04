@@ -1,0 +1,20 @@
+---
+- name: Wait for current workload revisions to become ready
+  kubernetes.core.k8s_info:
+    api_version: apps/v1
+    kind: "{{ item.kind }}"
+    name: "{{ item.name }}"
+    namespace: "{{ namespace }}"
+  loop: "{{ aks_store_workloads }}"
+  loop_control:
+    label: "{{ item.kind }}/{{ item.name }}"
+  register: aks_store_rollout
+  until:
+    - aks_store_rollout.resources | length == 1
+    - (aks_store_rollout.resources[0].status.observedGeneration | default(0) | int) == (aks_store_rollout.resources[0].metadata.generation | int)
+    - (aks_store_rollout.resources[0].status.readyReplicas | default(0) | int) == 1
+    - (aks_store_rollout.resources[0].status.updatedReplicas | default(0) | int) == 1
+    - (aks_store_rollout.resources[0].status.replicas | default(0) | int) == 1
+    - (aks_store_rollout.resources[0].status.availableReplicas | default(0) | int) == 1
+  retries: 36
+  delay: 5

@@ -1,0 +1,44 @@
+---
+- name: Require demo database and broker passwords
+  ansible.builtin.assert:
+    that:
+      - aks_store_rabbitmq_password | length > 0
+      - aks_store_documentdb_password | length > 0
+    fail_msg: Set AKS_STORE_RABBITMQ_PASSWORD and AKS_STORE_DOCUMENTDB_PASSWORD before deploying.
+
+- name: Ensure namespace exists
+  kubernetes.core.k8s:
+    state: present
+    api_version: v1
+    kind: Namespace
+    name: "{{ namespace }}"
+  when: not (non_admin_user | bool)
+
+- name: Apply AKS Store Demo credentials
+  kubernetes.core.k8s:
+    state: present
+    namespace: "{{ namespace }}"
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: aks-store-demo-credentials
+      data:
+        rabbitmq-username: "{{ 'appuser' | b64encode }}"
+        rabbitmq-password: "{{ aks_store_rabbitmq_password | b64encode }}"
+        documentdb-username: "{{ 'appuser' | b64encode }}"
+        documentdb-password: "{{ aks_store_documentdb_password | b64encode }}"
+  no_log: true
+
+- name: Apply AKS Store Demo resources
+  kubernetes.core.k8s:
+    state: present
+    namespace: "{{ namespace }}"
+    apply: true
+    definition: "{{ lookup('ansible.builtin.template', 'store.yml.j2') | from_yaml_all | list }}"
+
+- name: Wait for application rollout
+  import_tasks: ready.yml
+
+- name: Wait for Azure load balancer provisioning
+  import_tasks: load-balancer.yml

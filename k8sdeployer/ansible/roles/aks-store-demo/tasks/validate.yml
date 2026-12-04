@@ -1,0 +1,24 @@
+---
+- name: Wait for application rollout
+  import_tasks: ready.yml
+
+- name: Wait for Azure load balancer provisioning
+  import_tasks: load-balancer.yml
+
+- name: Read the catalog through the Azure load balancer from the Ansible runner
+  ansible.builtin.uri:
+    url: "http://{{ (aks_store_lb.resources[0].status.loadBalancer.ingress | selectattr('ip', 'defined') | first).ip }}/api/products"
+    timeout: 5
+    use_proxy: false
+    follow_redirects: none
+  register: aks_store_lb_catalog
+  until:
+    - aks_store_lb_catalog.status == 200
+    - aks_store_lb_catalog.json is defined
+    - aks_store_lb_catalog.json is sequence and aks_store_lb_catalog.json is not string and aks_store_lb_catalog.json is not mapping
+    - aks_store_lb_catalog.json | length > 0
+  retries: 12
+  delay: 5
+
+- name: Verify order submission and database readback
+  import_tasks: validate-order.yml

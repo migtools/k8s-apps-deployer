@@ -1,0 +1,85 @@
+---
+- name: Start Python order validation Job
+  kubernetes.core.k8s:
+    state: present
+    namespace: "{{ namespace }}"
+    definition:
+      apiVersion: batch/v1
+      kind: Job
+      metadata:
+        generateName: aks-store-demo-validate-
+      spec:
+        backoffLimit: 0
+        activeDeadlineSeconds: 180
+        ttlSecondsAfterFinished: 600
+        template:
+          spec:
+            restartPolicy: Never
+            automountServiceAccountToken: false
+            nodeSelector:
+              kubernetes.io/os: linux
+            securityContext:
+              runAsNonRoot: true
+              seccompProfile:
+                type: RuntimeDefault
+            containers:
+              - name: validate-order
+                image: "{{ aks_store_validation_image }}"
+                command: [python, -c]
+                args:
+                  - "{{ lookup('ansible.builtin.file', 'validate-order.py') }}"
+                securityContext:
+                  allowPrivilegeEscalation: false
+                  capabilities:
+                    drop: [ALL]
+                resources:
+                  requests:
+                    cpu: 10m
+                    memory: 32Mi
+                  limits:
+                    cpu: 100m
+                    memory: 64Mi
+  register: aks_store_validation_job
+
+- name: Check the result of the order validation Job
+  vars:
+    aks_store_validation_job_name: "{{ aks_store_validation_job.result.metadata.name }}"
+  block:
+    - name: Wait for the order validation Job to finish
+      kubernetes.core.k8s_info:
+        api_version: batch/v1
+        kind: Job
+        name: "{{ aks_store_validation_job_name }}"
+        namespace: "{{ namespace }}"
+      register: aks_store_job_status
+      until: >-
+        (aks_store_job_status.resources[0].status.conditions | default([])
+        | selectattr('status', 'equalto', 'True')
+        | selectattr('type', 'in', ['Complete', 'Failed']) | list | length) > 0
+      retries: 45
+      delay: 5
+
+    - name: Read the order validation log
+      kubernetes.core.k8s_log:
+        api_version: batch/v1
+        kind: Job
+        name: "{{ aks_store_validation_job_name }}"
+        namespace: "{{ namespace }}"
+      register: aks_store_validation_log
+
+    - name: Report the order validation result
+      ansible.builtin.assert:
+        that: (aks_store_job_status.resources[0].status.succeeded | default(0) | int) == 1
+        success_msg: "{{ aks_store_validation_log.log | trim }}"
+        fail_msg: "Order validation failed: {{ aks_store_validation_log.log | trim }}"
+  always:
+    - name: Delete the order validation Job
+      kubernetes.core.k8s:
+        state: absent
+        api_version: batch/v1
+        kind: Job
+        name: "{{ aks_store_validation_job_name }}"
+        namespace: "{{ namespace }}"
+        delete_options:
+          propagationPolicy: Foreground
+        wait: true

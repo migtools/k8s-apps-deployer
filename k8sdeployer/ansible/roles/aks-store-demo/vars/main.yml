@@ -1,0 +1,51 @@
+---
+aks_store_validation_image: registry.access.redhat.com/ubi9/python-311@sha256:a0bdb55576fc5b8d6704279307817828ef027e1065533ceba133fe9516003a6c
+
+aks_store_workloads:
+  - name: documentdb
+    kind: StatefulSet
+    image: ghcr.io/documentdb/documentdb/documentdb-local:pg17-0.112.0@sha256:6aafe73e0d4594655c33b982898de277b58787cce7079bb3c2b69cd93a6353d8
+    port: 10260
+    cpu: 500m
+    memory: 1024Mi
+  - name: rabbitmq
+    kind: StatefulSet
+    image: docker.io/library/rabbitmq:4.3.2-management-alpine@sha256:0753b75ce99094c385483d89449d532a0544fb85e4942a478b21cc497ab66d33
+    port: 5672
+    cpu: 250m
+    memory: 256Mi
+  - name: order-service
+    kind: Deployment
+    image: ghcr.io/azure-samples/aks-store-demo/order-service:2.2.0@sha256:c44632ea9eaa847de390ff3cf5c99c203951720b8373480038b9a0f22d802ee9
+    port: 3000
+    health: /health
+    cpu: 100m
+    memory: 256Mi
+  - name: makeline-service
+    kind: Deployment
+    image: ghcr.io/azure-samples/aks-store-demo/makeline-service:2.2.0@sha256:807f651de8a294d5288d49c8f0b3332f1241be292335056aa3215925a35d37de
+    port: 3001
+    health: /health
+    cpu: 100m
+    memory: 64Mi
+  - name: product-service
+    kind: Deployment
+    image: ghcr.io/azure-samples/aks-store-demo/product-service:2.2.0@sha256:4843934ec03808540fd73b5e94628eac4a0c21d216528c6b14aab9b4b17ac13b
+    port: 3002
+    health: /health
+    cpu: 100m
+    memory: 64Mi
+  - name: store-front
+    kind: Deployment
+    image: ghcr.io/azure-samples/aks-store-demo/store-front:2.2.0@sha256:90b5ffc221df78403e3e118f4b05fa58809b583c30f339c3a0d9aa65b38d5ea8
+    port: 8080
+    health: /health
+    cpu: 1000m
+    memory: 512Mi
+  - name: store-admin
+    kind: Deployment
+    image: ghcr.io/azure-samples/aks-store-demo/store-admin:2.2.0@sha256:180c15a7a5291629254916cdfb23a344fbf4eecd2ed9265accbc7c3157fbce8e
+    port: 8081
+    health: /health
+    cpu: 1000m
+    memory: 512Mi

@@ -1,0 +1,15 @@
+---
+- name: Wait for the storefront's internal Azure load balancer IP
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Service
+    name: store-front
+    namespace: "{{ namespace }}"
+  register: aks_store_lb
+  until:
+    - aks_store_lb.resources | length == 1
+    - aks_store_lb.resources[0].spec.type == 'LoadBalancer'
+    - (aks_store_lb.resources[0].metadata.annotations | default({})).get('service.beta.kubernetes.io/azure-load-balancer-internal') == 'true'
+    - (aks_store_lb.resources[0].status.loadBalancer.ingress | default([]) | selectattr('ip', 'defined') | list | length) > 0
+  retries: 60
+  delay: 5

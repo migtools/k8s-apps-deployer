@@ -1,0 +1,8 @@
+---
+with_deploy: false
+with_validate: false
+with_cleanup: false
+non_admin_user: false
+
+aks_store_rabbitmq_password: "{{ lookup('env', 'AKS_STORE_RABBITMQ_PASSWORD') }}"
+aks_store_documentdb_password: "{{ lookup('env', 'AKS_STORE_DOCUMENTDB_PASSWORD') }}"

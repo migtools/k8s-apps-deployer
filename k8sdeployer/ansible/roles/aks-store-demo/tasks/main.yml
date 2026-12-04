@@ -1,0 +1,22 @@
+---
+- name: Run AKS Store Demo actions
+  module_defaults:
+    kubernetes.core.k8s: &aks_store_connection
+      host: "{{ server }}"
+      api_key: "{{ token }}"
+      verify_ssl: "{{ verify_ssl }}"
+      context: "{{ context | default(omit) }}"
+    kubernetes.core.k8s_info: *aks_store_connection
+    kubernetes.core.k8s_log: *aks_store_connection
+  block:
+    - name: Deploy AKS Store Demo
+      import_tasks: deploy.yml
+      when: with_deploy | default(false) | bool
+
+    - name: Validate AKS Store Demo
+      import_tasks: validate.yml
+      when: with_validate | default(false) | bool
+
+    - name: Remove AKS Store Demo
+      import_tasks: cleanup.yml
+      when: with_cleanup | default(false) | bool

@@ -1,0 +1,121 @@
+# Adapted from Azure-Samples/aks-store-demo (MIT); see LICENSE.upstream.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: aks-store-demo-queue
+data:
+  ORDER_QUEUE_NAME: orders
+---
+{% for workload in aks_store_workloads %}
+{% set name = workload.name %}
+{% set web = name in ['store-front', 'store-admin'] %}
+{% set internal_lb = name == 'store-front' %}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ name }}
+{% if internal_lb %}
+  annotations:
+    service.beta.kubernetes.io/azure-load-balancer-internal: "true"
+{% endif %}
+spec:
+  type: {{ 'LoadBalancer' if internal_lb else 'ClusterIP' }}
+  ports:
+    - name: {{ 'http' if workload.health is defined else 'tcp' }}
+      port: {{ 80 if web else workload.port }}
+      targetPort: {{ workload.port }}
+  selector:
+    app: {{ name }}
+---
+apiVersion: apps/v1
+kind: {{ workload.kind }}
+metadata:
+  name: {{ name }}
+spec:
+{% if workload.kind == 'StatefulSet' %}
+  serviceName: {{ name }}
+{% endif %}
+  replicas: 1
+  selector:
+    matchLabels:
+      app: {{ name }}
+  template:
+    metadata:
+      labels:
+        app: {{ name }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/os: linux
+      containers:
+        - name: {{ name }}
+          image: {{ workload.image }}
+          ports:
+            - containerPort: {{ workload.port }}
+          resources:
+            requests:
+              cpu: 10m
+              memory: {{ '256Mi' if name == 'documentdb' else '32Mi' }}
+            limits:
+              cpu: {{ workload.cpu }}
+              memory: {{ workload.memory }}
+{% if name == 'documentdb' %}
+          args: ["--username", "$(DOCUMENTDB_USERNAME)", "--password", "$(DOCUMENTDB_PASSWORD)"]
+{% endif %}
+{% set secrets = {
+  'documentdb': {'DOCUMENTDB_USERNAME': 'documentdb-username', 'DOCUMENTDB_PASSWORD': 'documentdb-password'},
+  'rabbitmq': {'RABBITMQ_DEFAULT_USER': 'rabbitmq-username', 'RABBITMQ_DEFAULT_PASS': 'rabbitmq-password'},
+  'order-service': {'ORDER_QUEUE_USERNAME': 'rabbitmq-username', 'ORDER_QUEUE_PASSWORD': 'rabbitmq-password'},
+  'makeline-service': {'ORDER_QUEUE_USERNAME': 'rabbitmq-username', 'ORDER_QUEUE_PASSWORD': 'rabbitmq-password', 'ORDER_DB_USERNAME': 'documentdb-username', 'ORDER_DB_PASSWORD': 'documentdb-password'}
+} %}
+{% if name in ['order-service', 'makeline-service'] %}
+          envFrom:
+            - configMapRef:
+                name: aks-store-demo-queue
+{% endif %}
+{% if name in secrets %}
+          env:
+{% for env, key in secrets[name].items() %}
+            - name: {{ env }}
+              valueFrom:
+                secretKeyRef:
+                  name: aks-store-demo-credentials
+                  key: {{ key }}
+{% endfor %}
+{% if name == 'order-service' %}
+            - name: ORDER_QUEUE_HOSTNAME
+              value: rabbitmq
+            - name: ORDER_QUEUE_PORT
+              value: "5672"
+            - name: FASTIFY_ADDRESS
+              value: "0.0.0.0"
+{% elif name == 'makeline-service' %}
+            - name: ORDER_QUEUE_URI
+              value: amqp://rabbitmq:5672
+            - name: ORDER_DB_URI
+              value: mongodb://documentdb:10260/?tls=true&tlsAllowInvalidCertificates=true
+            - name: ORDER_DB_NAME
+              value: orderdb
+            - name: ORDER_DB_COLLECTION_NAME
+              value: orders
+{% endif %}
+{% endif %}
+{% for probe in ['startupProbe', 'readinessProbe'] %}
+          {{ probe }}:
+{% if workload.health is defined %}
+            httpGet:
+              path: {{ workload.health }}
+{% else %}
+            tcpSocket:
+{% endif %}
+              port: {{ workload.port }}
+            periodSeconds: 5
+{% if probe == 'startupProbe' %}
+            failureThreshold: 30
+{% endif %}
+{% endfor %}
+{% if not loop.last %}
+---
+{% endif %}
+{% endfor %}

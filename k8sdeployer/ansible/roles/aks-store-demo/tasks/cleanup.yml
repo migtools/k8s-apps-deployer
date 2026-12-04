@@ -1,0 +1,38 @@
+---
+- name: Remove AKS Store Demo services and wait for load balancer cleanup
+  kubernetes.core.k8s:
+    state: absent
+    api_version: v1
+    kind: Service
+    name: "{{ item.name }}"
+    namespace: "{{ namespace }}"
+    wait: true
+    wait_timeout: 300
+  loop: "{{ aks_store_workloads }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Remove AKS Store Demo workloads
+  kubernetes.core.k8s:
+    state: absent
+    api_version: apps/v1
+    kind: "{{ item.kind }}"
+    name: "{{ item.name }}"
+    namespace: "{{ namespace }}"
+    delete_options:
+      propagationPolicy: Foreground
+    wait: true
+  loop: "{{ aks_store_workloads | reverse | list }}"
+  loop_control:
+    label: "{{ item.kind }}/{{ item.name }}"
+
+- name: Remove AKS Store Demo configuration and credentials
+  kubernetes.core.k8s:
+    state: absent
+    api_version: v1
+    kind: "{{ item.kind }}"
+    name: "{{ item.name }}"
+    namespace: "{{ namespace }}"
+  loop:
+    - {kind: ConfigMap, name: aks-store-demo-queue}
+    - {kind: Secret, name: aks-store-demo-credentials}
