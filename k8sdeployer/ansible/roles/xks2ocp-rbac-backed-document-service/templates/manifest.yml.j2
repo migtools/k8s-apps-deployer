@@ -1,0 +1,142 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: {{ service_account_name }}, namespace: {{ namespace }}}
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: {{ app_name }}, namespace: {{ namespace }}}
+type: Opaque
+stringData: {database: {{ database_name | to_json }}, username: {{ database_user | to_json }}, password: {{ database_password | to_json }}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: {{ app_name }}-policy, namespace: {{ namespace }}}
+data: {document-policy: versioned}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: {{ app_name }}-api, namespace: {{ namespace }}}
+data:
+  server.py: |
+    import json, os, ssl, subprocess
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from urllib.request import Request, urlopen
+
+    def query(sql):
+        return subprocess.run(["psql", "-tA", "-v", "ON_ERROR_STOP=1", "-c", sql], text=True, capture_output=True, check=True).stdout.strip()
+    def policy():
+        token = open("/var/run/secrets/kubernetes.io/serviceaccount/token").read().strip()
+        namespace = os.environ["POD_NAMESPACE"]
+        request = Request("https://kubernetes.default.svc/api/v1/namespaces/%s/configmaps/%s-policy" % (namespace, os.environ["APP_NAME"]), headers={"Authorization": "Bearer " + token})
+        context = ssl.create_default_context(cafile="/var/run/secrets/kubernetes.io/serviceaccount/ca.crt")
+        return json.load(urlopen(request, context=context))["data"]["document-policy"]
+    class Handler(BaseHTTPRequestHandler):
+        def respond(self, status, body):
+            self.send_response(status); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(json.dumps(body).encode())
+        def do_GET(self):
+            if self.path == "/healthz": query("SELECT 1"); return self.respond(200, {"status": "ok"})
+            if self.path == "/documents":
+                value = query("SELECT count(*) || '|' || md5(string_agg(document_id || ':' || version || ':' || content, ',' ORDER BY document_id)) FROM documents WHERE document_id IN ('document-1001','document-1002','document-1003')")
+                count, digest = value.split("|"); return self.respond(200, {"count": int(count), "digest": digest, "policy": policy()})
+            return self.respond(404, {"error": "not found"})
+        def do_POST(self):
+            if self.path != "/documents/validation": return self.respond(404, {"error": "not found"})
+            content = query("WITH upsert AS (INSERT INTO documents VALUES ('document-validation',1,'validated') ON CONFLICT (document_id) DO UPDATE SET content = EXCLUDED.content RETURNING content) SELECT content FROM upsert")
+            return self.respond(200, {"content": content, "policy": policy()})
+    HTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: {{ app_name }}-policy-reader, namespace: {{ namespace }}}
+rules:
+- apiGroups: [""]
+  resources: [configmaps]
+  resourceNames: [{{ app_name }}-policy]
+  verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: {{ app_name }}-policy-reader, namespace: {{ namespace }}}
+subjects: [{kind: ServiceAccount, name: {{ service_account_name }}, namespace: {{ namespace }}}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ app_name }}-policy-reader}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: {{ app_name }}-postgresql, namespace: {{ namespace }}}
+spec: {clusterIP: None, selector: {app: {{ app_name }}-postgresql}, ports: [{name: postgresql, port: 5432}]}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: {{ app_name }}-postgresql, namespace: {{ namespace }}}
+spec:
+  serviceName: {{ app_name }}-postgresql
+  replicas: 1
+  selector: {matchLabels: {app: {{ app_name }}-postgresql}}
+  template:
+    metadata: {labels: {app: {{ app_name }}-postgresql}}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+      containers:
+      - name: postgresql
+        image: {{ postgres_image }}
+        env:
+        - {name: POSTGRESQL_DATABASE, valueFrom: {secretKeyRef: {name: {{ app_name }}, key: database}}}
+        - {name: POSTGRESQL_USER, valueFrom: {secretKeyRef: {name: {{ app_name }}, key: username}}}
+        - {name: POSTGRESQL_PASSWORD, valueFrom: {secretKeyRef: {name: {{ app_name }}, key: password}}}
+        securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+        readinessProbe: {exec: {command: [/bin/sh, -ec, 'pg_isready -U "$POSTGRESQL_USER" -d "$POSTGRESQL_DATABASE"']}}
+        volumeMounts: [{name: data, mountPath: /var/lib/pgsql/data}]
+  volumeClaimTemplates:
+  - metadata: {name: data}
+    spec:
+      accessModes: [{{ access_mode }}]
+{% if storage_class | length > 0 %}
+      storageClassName: {{ storage_class }}
+{% endif %}
+      resources: {requests: {storage: {{ storage_size }}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: {{ app_name }}-api, namespace: {{ namespace }}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: {{ app_name }}-api}}
+  template:
+    metadata: {labels: {app: {{ app_name }}-api}}
+    spec:
+      serviceAccountName: {{ service_account_name }}
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+      containers:
+      - name: document-api
+        image: {{ postgres_image }}
+        command: [python3, /opt/document-api/server.py]
+        ports: [{name: http, containerPort: 8080}]
+        env:
+        - {name: APP_NAME, value: {{ app_name }}}
+        - {name: POD_NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
+        - {name: PGHOST, value: {{ app_name }}-postgresql}
+        - {name: PGDATABASE, valueFrom: {secretKeyRef: {name: {{ app_name }}, key: database}}}
+        - {name: PGUSER, valueFrom: {secretKeyRef: {name: {{ app_name }}, key: username}}}
+        - {name: PGPASSWORD, valueFrom: {secretKeyRef: {name: {{ app_name }}, key: password}}}
+        securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+        readinessProbe: {httpGet: {path: /healthz, port: http}}
+        volumeMounts:
+        - {name: api-code, mountPath: /opt/document-api, readOnly: true}
+        - {name: projected-token, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
+      volumes:
+      - name: api-code
+        configMap: {name: {{ app_name }}-api}
+      - name: projected-token
+        projected:
+          sources:
+          - serviceAccountToken: {path: token, audience: https://kubernetes.default.svc, expirationSeconds: 3600}
+          - configMap:
+              name: kube-root-ca.crt
+              items: [{key: ca.crt, path: ca.crt}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: {{ app_name }}-api, namespace: {{ namespace }}}
+spec: {selector: {app: {{ app_name }}-api}, ports: [{name: http, port: 80, targetPort: http}]}
