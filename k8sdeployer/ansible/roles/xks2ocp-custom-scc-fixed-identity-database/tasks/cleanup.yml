@@ -1,0 +1,70 @@
+---
+- name: Delete MySQL Deployment
+  k8s:
+    state: absent
+    definition:
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: "{{ app_name }}"
+        namespace: "{{ namespace }}"
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+    wait: true
+    wait_timeout: 600
+- name: Wait for MySQL pod deletion
+  k8s_info:
+    kind: Pod
+    namespace: "{{ namespace }}"
+    label_selectors:
+      - app={{ app_name }}
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+  register: mysql_pods
+  until: mysql_pods.resources | length == 0
+  retries: 60
+  delay: 10
+- name: Delete MySQL service account, service, and secret
+  k8s:
+    state: absent
+    definition:
+      apiVersion: v1
+      kind: "{{ item.kind }}"
+      metadata:
+        name: "{{ item.name }}"
+        namespace: "{{ namespace }}"
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+  loop:
+    - { kind: Service, name: "{{ app_name }}" }
+    - { kind: Secret, name: "{{ app_name }}" }
+    - { kind: ServiceAccount, name: "{{ service_account_name }}" }
+- name: Delete MySQL PVC
+  k8s:
+    state: absent
+    definition:
+      apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
+        name: "{{ app_name }}-data"
+        namespace: "{{ namespace }}"
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+    wait: true
+    wait_timeout: 600
+- name: Remove namespace
+  k8s:
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+    name: "{{ namespace }}"
+    api_version: v1
+    kind: Namespace
+    state: absent
+    wait: true
+    wait_timeout: 600
+  when: not non_admin_user | bool
