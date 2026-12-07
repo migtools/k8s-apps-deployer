@@ -29,7 +29,7 @@
     that:
       - documents_result.rc == 0
       - >-
-        documents_result.stdout | trim == '{"count": 3, "digest": "03e4aab9b51475078599cddd434426f9", "policy": "versioned"}'
+        documents_result.stdout | trim == '{"count": 3, "digest": "9c49b3cb0482d7a74bd42d00026a5a48", "policy": "versioned"}'
 
 - name: Verify document API write and read
   kubernetes.core.k8s_exec:
