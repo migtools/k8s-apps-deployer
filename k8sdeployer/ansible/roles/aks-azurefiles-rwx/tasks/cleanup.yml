@@ -1,0 +1,24 @@
+---
+- name: Stop both replicas and wait for their removal before deleting the claim
+  kubernetes.core.k8s:
+    api_version: apps/v1
+    kind: StatefulSet
+    namespace: "{{ namespace }}"
+    name: "{{ aks_azurefiles_name }}"
+    state: absent
+    wait: true
+    wait_timeout: 300
+    delete_options:
+      propagationPolicy: Foreground
+
+- name: Remove the fixture Service and claim
+  kubernetes.core.k8s:
+    kind: "{{ item }}"
+    namespace: "{{ namespace }}"
+    name: "{{ aks_azurefiles_name }}"
+    state: absent
+    wait: true
+    wait_timeout: 300
+  loop:
+    - Service
+    - PersistentVolumeClaim

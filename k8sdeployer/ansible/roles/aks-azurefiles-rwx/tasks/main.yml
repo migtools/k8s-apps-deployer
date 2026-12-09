@@ -1,0 +1,23 @@
+---
+- name: Run Azure Files RWX fixture actions
+  module_defaults:
+    kubernetes.core.k8s: &aks_azurefiles_connection
+      host: "{{ server if not aks_azurefiles_kubeconfig and token | default('', true) else omit }}"
+      api_key: "{{ token | default(omit, true) if not aks_azurefiles_kubeconfig else omit }}"
+      verify_ssl: "{{ verify_ssl | default(omit) }}"
+      context: "{{ context | default(omit) }}"
+      kubeconfig: "{{ aks_azurefiles_kubeconfig | default(omit, true) }}"
+    kubernetes.core.k8s_info: *aks_azurefiles_connection
+    kubernetes.core.k8s_exec: *aks_azurefiles_connection
+  block:
+    - name: Deploy Azure Files RWX fixture
+      include_tasks: deploy.yml
+      when: with_deploy | default(false) | bool
+
+    - name: Validate Azure Files RWX fixture
+      include_tasks: validate.yml
+      when: with_validate | default(false) | bool
+
+    - name: Remove Azure Files RWX fixture
+      include_tasks: cleanup.yml
+      when: with_cleanup | default(false) | bool

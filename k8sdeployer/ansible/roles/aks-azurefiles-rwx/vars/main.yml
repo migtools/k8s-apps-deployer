@@ -1,0 +1,6 @@
+---
+aks_azurefiles_name: aks-azurefiles-rwx
+aks_azurefiles_kubeconfig: "{{ lookup('ansible.builtin.env', 'KUBECONFIG') }}"
+aks_azurefiles_pod_names:
+  - aks-azurefiles-rwx-0
+  - aks-azurefiles-rwx-1

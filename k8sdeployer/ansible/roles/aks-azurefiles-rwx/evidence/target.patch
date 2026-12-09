@@ -1,0 +1,21 @@
+--- rendered-rwx/output.yaml
++++ target-rwx/output.yaml
+@@ -27,7 +27,7 @@
+   resources:
+     requests:
+       storage: 5Gi
+-  storageClassName: azurefile-csi
++  storageClassName: TARGET_RWX_CLASS
+   volumeMode: Filesystem
+ ---
+ apiVersion: apps/v1
+@@ -89,9 +89,7 @@
+       restartPolicy: Always
+       schedulerName: default-scheduler
+       securityContext:
+-        runAsGroup: 1000
+         runAsNonRoot: true
+-        runAsUser: 1000
+         seccompProfile:
+           type: RuntimeDefault
+       terminationGracePeriodSeconds: 30

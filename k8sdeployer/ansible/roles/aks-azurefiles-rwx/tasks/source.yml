@@ -1,0 +1,94 @@
+---
+- name: Check the source PVC and both replicas
+  block:
+    - name: Wait for the shared PVC to bind
+      kubernetes.core.k8s_info:
+        kind: PersistentVolumeClaim
+        namespace: "{{ namespace }}"
+        name: "{{ aks_azurefiles_name }}"
+      register: aks_azurefiles_claim
+      until: >-
+        aks_azurefiles_claim.resources | length == 1 and
+        aks_azurefiles_claim.resources[0].status.phase | default('') == 'Bound'
+      retries: "{{ aks_azurefiles_wait_retries }}"
+      delay: 5
+      no_log: true
+
+    - name: Wait for both named replicas to be Ready
+      kubernetes.core.k8s_info:
+        kind: Pod
+        namespace: "{{ namespace }}"
+        label_selectors:
+          - "app.kubernetes.io/name={{ aks_azurefiles_name }}"
+      register: aks_azurefiles_pods
+      vars:
+        pods: "{{ aks_azurefiles_pods.resources | default([]) }}"
+      until: >-
+        (pods | map(attribute='metadata.name') | sort) == aks_azurefiles_pod_names and
+        pods | selectattr('metadata.deletionTimestamp', 'defined') | list | length == 0 and
+        pods | map(attribute='metadata.uid') | intersect(aks_azurefiles_old_uids | default([])) | length == 0 and
+        pods | map(attribute='status.conditions', default=[]) | flatten |
+        selectattr('type', 'equalto', 'Ready') | selectattr('status', 'equalto', 'True') | list | length == 2
+      retries: "{{ aks_azurefiles_wait_retries }}"
+      delay: 5
+      no_log: true
+  rescue:
+    - name: Get scheduling, provisioning and mount events for the fixture
+      kubernetes.core.k8s_info:
+        kind: Event
+        namespace: "{{ namespace }}"
+        field_selectors:
+          - "involvedObject.name={{ item }}"
+          - type=Warning
+      loop: "{{ [aks_azurefiles_name] + aks_azurefiles_pod_names }}"
+      register: aks_azurefiles_events
+
+    - name: Report the fixture readiness failure
+      ansible.builtin.fail:
+        msg:
+          - "{{ ansible_failed_task.name }} failed. The replicas require two eligible Linux nodes with distinct kubernetes.io/hostname labels."
+          - "{{ aks_azurefiles_events.results | map(attribute='resources') | flatten | map(attribute='message') | unique | list }}"
+
+- name: Read the backing PV
+  kubernetes.core.k8s_info:
+    kind: PersistentVolume
+    name: "{{ aks_azurefiles_claim.resources[0].spec.volumeName }}"
+  register: aks_azurefiles_pv
+  no_log: true
+
+- name: Require a dynamically provisioned Azure Files RWX filesystem
+  vars:
+    claim: "{{ aks_azurefiles_claim.resources[0] }}"
+    pv: "{{ aks_azurefiles_pv.resources[0] }}"
+  ansible.builtin.assert:
+    that:
+      - claim.spec.storageClassName == aks_azurefiles_storage_class
+      - claim.spec.volumeMode == 'Filesystem'
+      - "'ReadWriteMany' in claim.spec.accessModes"
+      - aks_azurefiles_pv.resources | length == 1
+      - pv.spec.csi.driver | default('') == 'file.csi.azure.com'
+      - pv.metadata.annotations['pv.kubernetes.io/provisioned-by'] | default('') == 'file.csi.azure.com'
+      - pv.spec.claimRef.uid == claim.metadata.uid
+      - pv.spec.volumeMode == 'Filesystem'
+      - "'ReadWriteMany' in pv.spec.accessModes"
+
+- name: Require two different nodes
+  ansible.builtin.assert:
+    that: aks_azurefiles_pods.resources | map(attribute='spec.nodeName') | unique | length == 2
+    fail_msg: Both replicas must run on different Linux nodes.
+
+- name: Check that each replica mounts the same PVC read-write
+  vars:
+    pod: "{{ aks_azurefiles_pods.resources | selectattr('metadata.name', 'equalto', item) | first }}"
+    volume: "{{ pod.spec.volumes | selectattr('name', 'equalto', 'data') | first }}"
+    mount: >-
+      {{ (pod.spec.containers | selectattr('name', 'equalto', 'fixture') | first).volumeMounts
+         | selectattr('name', 'equalto', 'data') | first }}
+  ansible.builtin.assert:
+    that:
+      - volume.persistentVolumeClaim.claimName == aks_azurefiles_name
+      - not (volume.persistentVolumeClaim.readOnly | default(false))
+      - mount.mountPath == '/mnt/azure'
+      - not (mount.readOnly | default(false))
+    success_msg: "{{ item }} mounts the shared claim on {{ pod.spec.nodeName }}."
+  loop: "{{ aks_azurefiles_pod_names }}"
