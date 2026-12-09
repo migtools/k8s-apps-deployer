@@ -1,0 +1,154 @@
+---
+- name: Wait for all retail-store tiers to be ready
+  k8s_info:
+    kind: Pod
+    namespace: "{{ namespace }}"
+    label_selectors:
+      - service={{ item }}
+    field_selectors:
+      - status.phase=Running
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+  register: tier_pod
+  until: >-
+    tier_pod.resources | length >= 1 and
+    tier_pod.resources[0].status.containerStatuses[0].ready | default(false)
+  retries: 60
+  delay: 15
+  loop:
+    - catalog
+    - catalog-mysql
+    - carts
+    - carts-dynamodb
+    - orders
+    - orders-mysql
+    - orders-rabbitmq
+    - checkout
+    - checkout-redis
+    - assets
+    - ui
+
+- name: Find the catalog MySQL pod
+  k8s_info:
+    kind: Pod
+    namespace: "{{ namespace }}"
+    label_selectors:
+      - service=catalog-mysql
+    field_selectors:
+      - status.phase=Running
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+  register: catalog_mysql_pod
+  until: >-
+    catalog_mysql_pod.resources | length == 1 and
+    catalog_mysql_pod.resources[0].status.containerStatuses[0].ready | default(false)
+  retries: 30
+  delay: 10
+
+- name: Read back the migrated catalog marker rows
+  kubernetes.core.k8s_exec:
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+    namespace: "{{ namespace }}"
+    pod: "{{ (catalog_mysql_pod.resources | first).metadata.name }}"
+    container: mysql
+    command: >-
+      /bin/sh -ec "mysql -sN -u\"$MYSQL_USER\" -p\"$MYSQL_PASSWORD\" \"$MYSQL_DATABASE\"
+      -e \"SELECT CONCAT(COUNT(*), '|', IFNULL(GROUP_CONCAT(CONCAT(id, ':', label) ORDER BY id SEPARATOR ','), ''))
+      FROM migration_marker WHERE id IN (1, 2, 3);\""
+  register: marker_result
+  changed_when: false
+
+- name: Assert the seeded catalog data survived migration
+  assert:
+    that:
+      - marker_result.rc == 0
+      - marker_result.stdout | trim == '3|1:catalog-a,2:catalog-b,3:catalog-c'
+    fail_msg: >-
+      Expected the three seeded catalog marker rows after migration, but received:
+      {{ marker_result.stdout | default('') }} {{ marker_result.stderr | default('') }}
+
+- name: Verify the catalog database accepts a write/read on the target
+  kubernetes.core.k8s_exec:
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+    namespace: "{{ namespace }}"
+    pod: "{{ (catalog_mysql_pod.resources | first).metadata.name }}"
+    container: mysql
+    command: >-
+      /bin/sh -ec "mysql -sN -u\"$MYSQL_USER\" -p\"$MYSQL_PASSWORD\" \"$MYSQL_DATABASE\"
+      -e \"INSERT INTO migration_marker (id, label) VALUES (99, 'validated')
+      ON DUPLICATE KEY UPDATE label=VALUES(label); SELECT label FROM migration_marker WHERE id = 99;\""
+  register: write_read_result
+  changed_when: false
+
+- name: Assert the catalog write/read succeeded
+  assert:
+    that:
+      - write_read_result.rc == 0
+      - write_read_result.stdout | trim == 'validated'
+    fail_msg: >-
+      Expected catalog write/read to return 'validated', but received:
+      {{ write_read_result.stdout | default('') }} {{ write_read_result.stderr | default('') }}
+
+- name: Obtain the retail-store UI route (OpenShift only)
+  k8s_info:
+    api_version: route.openshift.io/v1
+    kind: Route
+    namespace: "{{ namespace }}"
+    name: ui
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+  register: retail_route
+  when: is_openshift | default(false) | bool
+
+- name: Verify the UI responds through the Route (OpenShift only)
+  ansible.builtin.uri:
+    url: "http://{{ retail_route.resources[0].spec.host }}"
+    method: GET
+    status_code: 200
+  register: route_probe
+  until: route_probe.status == 200
+  retries: 10
+  delay: 15
+  when:
+    - is_openshift | default(false) | bool
+    - retail_route.resources | default([]) | length > 0
+
+- name: Find a UI pod for an in-cluster probe (non-OpenShift)
+  k8s_info:
+    kind: Pod
+    namespace: "{{ namespace }}"
+    label_selectors:
+      - service=ui
+    field_selectors:
+      - status.phase=Running
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+  register: ui_pod
+  until: ui_pod.resources | default([]) | length >= 1
+  retries: 20
+  delay: 5
+  when: not (is_openshift | default(false) | bool)
+
+- name: Verify the UI serves the storefront from inside the pod (non-OpenShift)
+  kubernetes.core.k8s_exec:
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+    namespace: "{{ namespace }}"
+    pod: "{{ (ui_pod.resources | first).metadata.name }}"
+    container: ui
+    command: /bin/sh -c "curl -sSf http://127.0.0.1:8080/utility/healthz || curl -sSf http://127.0.0.1:8080/"
+  register: ui_probe
+  until: ui_probe.rc == 0
+  retries: 10
+  delay: 15
+  changed_when: false
+  when: not (is_openshift | default(false) | bool)

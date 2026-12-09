@@ -1,0 +1,40 @@
+---
+- name: Remove retail-store resources
+  k8s:
+    state: absent
+    definition: "{{ lookup('template', 'manifest.yml.j2') | from_yaml_all | list }}"
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+  no_log: true
+
+# StatefulSet-owned PVCs are not garbage-collected when the StatefulSet is
+# deleted, so remove them explicitly (covers the non-admin path too).
+- name: Remove retail-store PVCs
+  k8s:
+    state: absent
+    api_version: v1
+    kind: PersistentVolumeClaim
+    name: "{{ item }}"
+    namespace: "{{ namespace }}"
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+  loop:
+    - data-catalog-mysql-0
+    - data-orders-mysql-0
+    - data-orders-rabbitmq-0
+    - checkout-redis-data
+
+- name: Remove namespace
+  k8s:
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+    name: "{{ namespace }}"
+    api_version: v1
+    kind: Namespace
+    state: absent
+    wait: true
+    wait_timeout: 600
+  when: not non_admin_user | bool

@@ -1,0 +1,46 @@
+---
+# AWS Containers "retail-store-sample-app" - EKS source fixture, EBS variant.
+#
+# The same multi-tier store the AWS workshop deploys, but the stateful tiers are
+# backed by PersistentVolumeClaims instead of emptyDir, so a migration tool
+# (crane) has real PVs / StorageClasses to move from EKS to OpenShift. Leaving
+# storage_class empty binds the cluster default (gp3 / ebs.csi.aws.com on EKS),
+# so the same role works on EKS/AKS/GKE/kind unchanged.
+#
+# EKS -> OpenShift regression surface this fixture exercises:
+#   * EBS-backed PVCs (StatefulSet volumeClaimTemplates + a standalone PVC)
+#   * hard-coded runAsUser/fsGroup 1000 on the app tiers (restricted SCC remap)
+#   * an internet-facing Service/Ingress path (ALB -> Route)
+#   * data fidelity: a deterministic marker table seeded on the source and
+#     re-verified after migration.
+app_name: eks-retail-store
+
+retail_version: "0.4.0"
+retail_registry: "public.ecr.aws/aws-containers"
+
+# Storage: "" => omit storageClassName => cluster default (gp3 on EKS).
+storage_class: ""
+access_mode: ReadWriteOnce
+catalog_mysql_storage: "5Gi"
+orders_mysql_storage: "5Gi"
+orders_rabbitmq_storage: "2Gi"
+checkout_redis_storage: "2Gi"
+
+# In-cluster datastore credentials.
+catalog_db_user: catalog_user
+catalog_db_password: catalog-test-password
+orders_db_user: orders_user
+orders_db_password: orders-test-password
+
+# UI exposure. Ingress is off by default because an "alb" IngressClass needs the
+# AWS Load Balancer Controller installed on EKS. On OpenShift a Route is created
+# automatically instead (see the is_openshift block in the manifest).
+with_ingress: false
+ingress_class_name: "alb"
+
+# Set true when deploying as a non cluster-admin user (skips Namespace lifecycle).
+non_admin_user: false
+
+with_deploy: false
+with_validate: false
+with_cleanup: false
