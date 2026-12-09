@@ -1,0 +1,40 @@
+---
+- name: Check cleanup permissions
+  ansible.builtin.include_tasks: preflight.yml
+  vars:
+    aks_cilium_orders_action: remove
+    aks_cilium_orders_target: false
+
+- name: Read fixture ownership before deletion
+  ansible.builtin.import_tasks: inventory.yml
+
+- name: Delete leftover validation Jobs
+  kubernetes.core.k8s:
+    state: absent
+    api_version: batch/v1
+    kind: Job
+    namespace: "{{ namespace }}"
+    label_selectors:
+      - "{{ aks_cilium_orders_label }}={{ aks_cilium_orders_owner }}"
+      - app.kubernetes.io/component=validation
+    delete_all: true
+    wait: true
+    delete_options: {propagationPolicy: Foreground}
+
+- name: Delete only owned fixture objects
+  kubernetes.core.k8s:
+    state: absent
+    api_version: "{{ item.apiVersion }}"
+    kind: "{{ item.kind }}"
+    name: "{{ item.metadata.name }}"
+    namespace: "{{ namespace }}"
+    wait: true
+    delete_options:
+      propagationPolicy: Foreground
+      preconditions: {uid: "{{ item.metadata.uid }}"}
+  loop: >-
+    {{ aks_cilium_orders_inventory.results | selectattr('resources', 'defined') | map(attribute='resources')
+       | flatten | reverse | list }}
+  loop_control:
+    label: "{{ item.kind }}/{{ item.metadata.name }}"
+  when: (item.metadata.labels | default({})).get(aks_cilium_orders_label) == aks_cilium_orders_owner

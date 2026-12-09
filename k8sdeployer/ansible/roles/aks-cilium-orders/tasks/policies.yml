@@ -1,0 +1,33 @@
+---
+- name: List Kubernetes NetworkPolicies in the fixture namespace
+  kubernetes.core.k8s_info:
+    api_version: networking.k8s.io/v1
+    kind: NetworkPolicy
+    namespace: "{{ namespace }}"
+  register: aks_cilium_orders_network_policies
+
+- name: Require an isolated source namespace without Kubernetes NetworkPolicies
+  ansible.builtin.assert:
+    that: aks_cilium_orders_network_policies.resources | length == 0
+    fail_msg: Kubernetes NetworkPolicies could affect this test. Use a dedicated namespace without them.
+  when: not aks_cilium_orders_target
+
+- name: List CiliumNetworkPolicies in the fixture namespace
+  kubernetes.core.k8s_info:
+    api_version: cilium.io/v2
+    kind: CiliumNetworkPolicy
+    namespace: "{{ namespace }}"
+  register: aks_cilium_orders_cilium_policies
+  when: not aks_cilium_orders_target
+
+- name: Check that only the expected policies are present
+  vars:
+    expected: "{{ aks_cilium_orders_workloads | sort }}"
+    actual: >-
+      {{ (aks_cilium_orders_network_policies if aks_cilium_orders_target else aks_cilium_orders_cilium_policies)
+         .resources | map(attribute='metadata.name') | sort }}
+  ansible.builtin.assert:
+    that: >-
+      (actual | difference(expected) | length == 0) and
+      (aks_cilium_orders_action == 'deploy' or actual == expected)
+    fail_msg: Expected only the fixture policies ({{ expected | join(', ') }}); found {{ actual | join(', ') }}.

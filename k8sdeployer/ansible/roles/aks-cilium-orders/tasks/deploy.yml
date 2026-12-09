@@ -1,0 +1,45 @@
+---
+- name: Check source prerequisites before writing resources
+  ansible.builtin.include_tasks: preflight.yml
+  vars:
+    aks_cilium_orders_action: deploy
+    aks_cilium_orders_target: false
+
+- name: Check for other policy in the fixture namespace
+  ansible.builtin.include_tasks: policies.yml
+  vars:
+    aks_cilium_orders_action: deploy
+    aks_cilium_orders_target: false
+
+- name: Read existing objects before applying the fixture
+  ansible.builtin.import_tasks: inventory.yml
+
+- name: Refuse to adopt objects owned by another application
+  ansible.builtin.assert:
+    that: (item.metadata.labels | default({})).get(aks_cilium_orders_label) == aks_cilium_orders_owner
+    fail_msg: "{{ item.kind }}/{{ item.metadata.name }} exists without the fixture ownership label. Use another namespace."
+  loop: "{{ aks_cilium_orders_inventory.results | selectattr('resources', 'defined') | map(attribute='resources') | flatten }}"
+  loop_control:
+    label: "{{ item.kind }}/{{ item.metadata.name }}"
+
+- name: Create database credentials on the first deployment
+  kubernetes.core.k8s:
+    state: present
+    namespace: "{{ namespace }}"
+    definition: >-
+      {{ aks_cilium_orders_secret | combine({'type': 'Opaque', 'data': {
+         'database': 'orders' | b64encode, 'username': 'orders' | b64encode,
+         'password': lookup('ansible.builtin.password', '/dev/null length=32 chars=ascii_letters,digits') | b64encode}}) }}
+  no_log: true
+  when: >-
+    (aks_cilium_orders_inventory.results | selectattr('item.kind', 'equalto', 'Secret') | first).resources | length == 0
+
+- name: Apply the source fixture
+  kubernetes.core.k8s:
+    state: present
+    apply: true
+    namespace: "{{ namespace }}"
+    definition: "{{ aks_cilium_orders_source }}"
+
+- name: Wait for the orders workload
+  ansible.builtin.import_tasks: ready.yml

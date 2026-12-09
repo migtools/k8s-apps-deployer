@@ -1,0 +1,7 @@
+---
+with_deploy: false
+with_validate: false
+with_cleanup: false
+
+aks_cilium_orders_validate_target: false
+aks_cilium_orders_policy_settle_seconds: 15

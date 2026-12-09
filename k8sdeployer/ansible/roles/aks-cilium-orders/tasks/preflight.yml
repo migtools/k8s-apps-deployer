@@ -1,0 +1,42 @@
+---
+- name: Discover the namespaced Cilium policy API
+  kubernetes.core.k8s_info:
+    api_version: cilium.io/v2
+    kind: CiliumNetworkPolicy
+    name: aks-cilium-orders-api
+    namespace: "{{ namespace }}"
+  register: aks_cilium_orders_api
+  when: not aks_cilium_orders_target
+
+- name: Require Cilium policy support on the source
+  ansible.builtin.assert:
+    that: aks_cilium_orders_api.api_found
+    fail_msg: The namespaced cilium.io/v2 CiliumNetworkPolicy API is missing. Use an AKS cluster with Azure CNI powered by Cilium.
+  when: not aks_cilium_orders_target and aks_cilium_orders_action != 'remove'
+
+- name: Review the permissions needed for this action
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: authorization.k8s.io/v1
+      kind: SelfSubjectAccessReview
+      spec:
+        resourceAttributes:
+          namespace: "{{ namespace }}"
+          group: "{{ item.0.group | default('') }}"
+          resource: "{{ item.0.resource }}"
+          subresource: "{{ item.0.subresource | default('') }}"
+          verb: "{{ item.1 }}"
+  register: aks_cilium_orders_access
+  changed_when: false
+  failed_when: not (aks_cilium_orders_access.result.status.allowed | default(false))
+  loop: >-
+    {{ aks_cilium_orders_permissions | selectattr('actions', 'contains', aks_cilium_orders_action)
+       | list | subelements('verbs') }}
+  loop_control:
+    label: >-
+      {{ item.1 }} {{ item.0.resource }}{{ ('/' ~ item.0.subresource) if item.0.subresource is defined else '' }}
+      in {{ namespace }}
+  when: >-
+    item.0.group | default('') != 'cilium.io' or
+    (not aks_cilium_orders_target and aks_cilium_orders_api.api_found)
