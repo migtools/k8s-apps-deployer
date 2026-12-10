@@ -20,16 +20,13 @@
 # readOnlyRootFilesystem, drop ALL) so an OpenShift destination exercises SCC /
 # UID remapping. Datastores run as root so their image entrypoints can chown the
 # freshly provisioned EBS volume.
+# The Namespace is created by deploy.yml (gated on non_admin_user), and the
+# datastore Secrets come from secrets.yml.j2 (applied with no_log). This shared
+# manifest therefore never creates or deletes the namespace or any Secret, so it
+# is safe to apply/remove as a non-admin and safe to log.
 # ==========================================================================
-kind: Namespace
-apiVersion: v1
-metadata:
-  name: {{ namespace }}
-  labels:
-    app.kubernetes.io/part-of: {{ app_name }}
 
 # ------------------------------- catalog ----------------------------------
----
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -37,18 +34,6 @@ metadata:
   namespace: {{ namespace }}
   labels:
     app.kubernetes.io/part-of: {{ app_name }}
----
-apiVersion: v1
-kind: Secret
-metadata:
-  name: catalog-db
-  namespace: {{ namespace }}
-  labels:
-    app.kubernetes.io/part-of: {{ app_name }}
-type: Opaque
-stringData:
-  username: {{ catalog_db_user }}
-  password: {{ catalog_db_password }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -180,7 +165,7 @@ spec:
     spec:
       containers:
         - name: mysql
-          image: public.ecr.aws/docker/library/mysql:5.7
+          image: public.ecr.aws/docker/library/mysql:5.7.44
           imagePullPolicy: IfNotPresent
           # EBS/gp3 volumes carry a lost+found dir that breaks MySQL 5.7 init.
           args: ["--ignore-db-dir=lost+found"]
@@ -385,30 +370,6 @@ metadata:
     app.kubernetes.io/part-of: {{ app_name }}
 ---
 apiVersion: v1
-kind: Secret
-metadata:
-  name: orders-db
-  namespace: {{ namespace }}
-  labels:
-    app.kubernetes.io/part-of: {{ app_name }}
-type: Opaque
-stringData:
-  username: {{ orders_db_user }}
-  password: {{ orders_db_password }}
----
-apiVersion: v1
-kind: Secret
-metadata:
-  name: orders-rabbitmq
-  namespace: {{ namespace }}
-  labels:
-    app.kubernetes.io/part-of: {{ app_name }}
-type: Opaque
-stringData:
-  SPRING_RABBITMQ_USERNAME: guest
-  SPRING_RABBITMQ_PASSWORD: guest
----
-apiVersion: v1
 kind: ConfigMap
 metadata:
   name: orders
@@ -572,7 +533,7 @@ spec:
     spec:
       containers:
         - name: mysql
-          image: public.ecr.aws/docker/library/mysql:5.7
+          image: public.ecr.aws/docker/library/mysql:5.7.44
           imagePullPolicy: IfNotPresent
           args: ["--ignore-db-dir=lost+found"]
           ports:
@@ -640,7 +601,7 @@ spec:
     spec:
       containers:
         - name: rabbitmq
-          image: public.ecr.aws/docker/library/rabbitmq:3-management
+          image: public.ecr.aws/docker/library/rabbitmq:3.13-management
           imagePullPolicy: IfNotPresent
           ports:
             - name: amqp
@@ -805,6 +766,11 @@ metadata:
     app.kubernetes.io/part-of: {{ app_name }}
 spec:
   replicas: 1
+  # The Redis PVC is ReadWriteOnce, so the old pod must release the EBS volume
+  # before a new one can attach it. Recreate (not the default RollingUpdate)
+  # avoids a deploy deadlock where the new pod blocks on Multi-Attach.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       service: checkout-redis
@@ -816,7 +782,7 @@ spec:
     spec:
       containers:
         - name: redis
-          image: public.ecr.aws/docker/library/redis:6.0-alpine
+          image: public.ecr.aws/docker/library/redis:6.0.20-alpine
           imagePullPolicy: IfNotPresent
           args: ["--save", "60", "1", "--dir", "/data"]
           ports:

@@ -31,6 +31,8 @@ catalog_db_user: catalog_user
 catalog_db_password: catalog-test-password
 orders_db_user: orders_user
 orders_db_password: orders-test-password
+rabbitmq_user: guest
+rabbitmq_password: guest
 
 # UI exposure. Ingress is off by default because an "alb" IngressClass needs the
 # AWS Load Balancer Controller installed on EKS. On OpenShift a Route is created

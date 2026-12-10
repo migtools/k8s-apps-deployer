@@ -42,6 +42,10 @@ OpenShift-source-compatible app; it is a source fixture for the migration path.
 - Egress to `public.ecr.aws`, `docker.io`, and `ghcr.io` for the images.
 - Cluster-admin for the default namespace lifecycle, or set `non_admin_user: true`
   to deploy into an existing namespace.
+- **amd64 nodes.** The datastores pin `mysql:5.7.44`, which has no arm64 image,
+  so the MySQL pods will not schedule on a Graviton/arm64 nodegroup. To run on
+  arm64, move to `mysql:8.0` and drop the `--ignore-db-dir=lost+found` arg
+  (8.0 removed that option and will refuse to start with it).
 
 ## Deploy and validate on the source
 
@@ -76,8 +80,13 @@ k8sdeploy validate eks-retail-store -n retail
 ```
 
 `validate` re-reads the seeded `migration_marker` rows, confirms a write/read on
-the target, and probes the UI (via the Route on OpenShift, or an in-pod curl
-elsewhere).
+the target, and probes the UI (via the Route on OpenShift, where it also asserts
+the Route was actually created; or an in-pod curl elsewhere).
+
+Data fidelity is checked only on the **catalog** MySQL volume, taken as the
+representative EBS-backed PVC. The `orders-mysql`, `orders-rabbitmq`, and
+`checkout-redis` volumes are migrated but not content-verified; a tier-ready
+check is the only assertion made against them.
 
 ## Cleanup
 

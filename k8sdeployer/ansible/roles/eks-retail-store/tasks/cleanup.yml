@@ -6,6 +6,14 @@
     host: "{{ server }}"
     api_key: "{{ token }}"
     verify_ssl: "{{ verify_ssl }}"
+
+- name: Remove the retail-store datastore Secrets
+  k8s:
+    state: absent
+    definition: "{{ lookup('template', 'secrets.yml.j2') | from_yaml_all | list }}"
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
   no_log: true
 
 # StatefulSet-owned PVCs are not garbage-collected when the StatefulSet is

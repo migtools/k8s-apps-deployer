@@ -107,6 +107,17 @@
   register: retail_route
   when: is_openshift | default(false) | bool
 
+- name: Assert the UI Route was created on the OpenShift target
+  assert:
+    that:
+      - retail_route.resources | default([]) | length > 0
+      - (retail_route.resources | first).spec.host | default('') | length > 0
+    fail_msg: >-
+      Expected an OpenShift Route named 'ui' with an admitted host in
+      {{ namespace }} after migration, but none was found. The UI entry point
+      did not survive the transform.
+  when: is_openshift | default(false) | bool
+
 - name: Verify the UI responds through the Route (OpenShift only)
   ansible.builtin.uri:
     url: "http://{{ retail_route.resources[0].spec.host }}"
@@ -116,9 +127,7 @@
   until: route_probe.status == 200
   retries: 10
   delay: 15
-  when:
-    - is_openshift | default(false) | bool
-    - retail_route.resources | default([]) | length > 0
+  when: is_openshift | default(false) | bool
 
 - name: Find a UI pod for an in-cluster probe (non-OpenShift)
   k8s_info:
