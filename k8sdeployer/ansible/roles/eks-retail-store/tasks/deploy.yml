@@ -1,0 +1,90 @@
+---
+- name: Ensure namespace exists
+  k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: "{{ namespace }}"
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+  when: not non_admin_user | bool
+
+- name: Create the retail-store datastore Secrets
+  k8s:
+    state: present
+    definition: "{{ lookup('template', 'secrets.yml.j2') | from_yaml_all | list }}"
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+  no_log: true
+
+- name: Deploy retail-store resources (EBS variant)
+  k8s:
+    state: present
+    definition: "{{ lookup('template', 'manifest.yml.j2') | from_yaml_all | list }}"
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+
+- name: Wait for the catalog MySQL datastore to be ready
+  k8s_info:
+    kind: Pod
+    namespace: "{{ namespace }}"
+    label_selectors:
+      - service=catalog-mysql
+    field_selectors:
+      - status.phase=Running
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+  register: catalog_mysql_pod
+  until: >-
+    catalog_mysql_pod.resources | length == 1 and
+    catalog_mysql_pod.resources[0].status.containerStatuses[0].ready | default(false)
+  retries: 30
+  delay: 10
+
+- name: Wait for the orders MySQL datastore to be ready
+  k8s_info:
+    kind: Pod
+    namespace: "{{ namespace }}"
+    label_selectors:
+      - service=orders-mysql
+    field_selectors:
+      - status.phase=Running
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+  register: orders_mysql_pod
+  until: >-
+    orders_mysql_pod.resources | length == 1 and
+    orders_mysql_pod.resources[0].status.containerStatuses[0].ready | default(false)
+  retries: 30
+  delay: 10
+
+# Deterministic marker rows on the source cluster. validate.yml re-reads these
+# after migration to prove the EBS-backed catalog volume moved intact.
+- name: Seed deterministic data-fidelity marker into the catalog database
+  kubernetes.core.k8s_exec:
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+    namespace: "{{ namespace }}"
+    pod: "{{ (catalog_mysql_pod.resources | first).metadata.name }}"
+    container: mysql
+    command: >-
+      /bin/sh -ec "mysql -u\"$MYSQL_USER\" -p\"$MYSQL_PASSWORD\" \"$MYSQL_DATABASE\"
+      -e \"CREATE TABLE IF NOT EXISTS migration_marker (id INT PRIMARY KEY, label VARCHAR(64) NOT NULL);
+      INSERT INTO migration_marker (id, label) VALUES (1,'catalog-a'),(2,'catalog-b'),(3,'catalog-c')
+      ON DUPLICATE KEY UPDATE label=VALUES(label);\""
+  register: seed_result
+  # MySQL 5.7 keeps running first-start initialization for a while after the pod
+  # reports Ready, so give the seed a generous window (12 x 10s = 2m) to retry
+  # past "ERROR 1045 / server is not ready" before failing the run.
+  until: seed_result.rc == 0
+  retries: 12
+  delay: 10
+  changed_when: seed_result.rc == 0

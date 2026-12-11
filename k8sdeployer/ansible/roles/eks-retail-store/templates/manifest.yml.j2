@@ -1,0 +1,1024 @@
+# ==========================================================================
+# retail-store-sample-app (AWS Containers) -- EKS source fixture, EBS variant.
+# Adapted from aws-containers/retail-store-sample-app v{{ retail_version }} (Apache-2.0).
+#
+# Faithful to the upstream Kubernetes deploy, with the stateful tiers converted
+# from emptyDir to PersistentVolumeClaims so a migration tool has real PVs /
+# StorageClasses to move.
+#
+#   tier            backend            storage
+#   ----            -------            -------
+#   catalog         catalog-mysql      PVC (StatefulSet volumeClaimTemplate)
+#   carts           carts-dynamodb     emptyDir (mock store, nothing to persist)
+#   orders          orders-mysql       PVC (StatefulSet volumeClaimTemplate)
+#                   orders-rabbitmq    PVC (StatefulSet volumeClaimTemplate)
+#   checkout        checkout-redis     PVC (Deployment + standalone PVC)
+#   assets          (none)             -
+#   ui              (fronts them all)  -
+#
+# App tiers keep the upstream non-root securityContext (runAsUser/fsGroup 1000,
+# readOnlyRootFilesystem, drop ALL) so an OpenShift destination exercises SCC /
+# UID remapping. Datastores run as root so their image entrypoints can chown the
+# freshly provisioned EBS volume.
+# The Namespace is created by deploy.yml (gated on non_admin_user), and the
+# datastore Secrets come from secrets.yml.j2 (applied with no_log). This shared
+# manifest therefore never creates or deletes the namespace or any Secret, so it
+# is safe to apply/remove as a non-admin and safe to log.
+# ==========================================================================
+
+# ------------------------------- catalog ----------------------------------
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: catalog
+  namespace: {{ namespace }}
+  labels:
+    app.kubernetes.io/part-of: {{ app_name }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: catalog
+  namespace: {{ namespace }}
+  labels:
+    app.kubernetes.io/part-of: {{ app_name }}
+data:
+  DB_ENDPOINT: "catalog-mysql:3306"
+  DB_READ_ENDPOINT: "catalog-mysql:3306"
+  DB_NAME: "catalog"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: catalog-mysql
+  namespace: {{ namespace }}
+  labels:
+    service: catalog-mysql
+    app.kubernetes.io/part-of: {{ app_name }}
+spec:
+  ports:
+    - name: mysql
+      port: 3306
+      targetPort: 3306
+  selector:
+    service: catalog-mysql
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: catalog
+  namespace: {{ namespace }}
+  labels:
+    service: catalog
+    app.kubernetes.io/part-of: {{ app_name }}
+spec:
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+  selector:
+    service: catalog
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: catalog
+  namespace: {{ namespace }}
+  labels:
+    service: catalog
+    app.kubernetes.io/part-of: {{ app_name }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      service: catalog
+  template:
+    metadata:
+      labels:
+        service: catalog
+        app.kubernetes.io/part-of: {{ app_name }}
+    spec:
+      serviceAccountName: catalog
+      securityContext:
+        fsGroup: 1000
+      containers:
+        - name: catalog
+          image: {{ retail_registry }}/retail-store-sample-catalog:{{ retail_version }}
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: DB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: catalog-db
+                  key: username
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: catalog-db
+                  key: password
+          envFrom:
+            - configMapRef:
+                name: catalog
+          ports:
+            - name: http
+              containerPort: 8080
+          volumeMounts:
+            - name: tmp-volume
+              mountPath: /tmp
+          resources:
+            limits:
+              cpu: 256m
+              memory: 256Mi
+            requests:
+              cpu: 128m
+              memory: 128Mi
+      volumes:
+        - name: tmp-volume
+          emptyDir:
+            medium: Memory
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: catalog-mysql
+  namespace: {{ namespace }}
+  labels:
+    service: catalog-mysql
+    app.kubernetes.io/part-of: {{ app_name }}
+spec:
+  serviceName: catalog-mysql
+  replicas: 1
+  selector:
+    matchLabels:
+      service: catalog-mysql
+  template:
+    metadata:
+      labels:
+        service: catalog-mysql
+        app.kubernetes.io/part-of: {{ app_name }}
+    spec:
+      containers:
+        - name: mysql
+          image: public.ecr.aws/docker/library/mysql:5.7.44
+          imagePullPolicy: IfNotPresent
+          # EBS/gp3 volumes carry a lost+found dir that breaks MySQL 5.7 init.
+          args: ["--ignore-db-dir=lost+found"]
+          ports:
+            - name: mysql
+              containerPort: 3306
+          env:
+            - name: MYSQL_ROOT_PASSWORD
+              value: my-secret-pw
+            - name: MYSQL_DATABASE
+              value: catalog
+            - name: MYSQL_USER
+              valueFrom:
+                secretKeyRef:
+                  name: catalog-db
+                  key: username
+            - name: MYSQL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: catalog-db
+                  key: password
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/mysql
+          resources:
+            limits:
+              cpu: 256m
+              memory: 512Mi
+            requests:
+              cpu: 128m
+              memory: 256Mi
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          app.kubernetes.io/part-of: {{ app_name }}
+      spec:
+        accessModes:
+          - {{ access_mode }}
+{% if storage_class | length > 0 %}
+        storageClassName: {{ storage_class }}
+{% endif %}
+        resources:
+          requests:
+            storage: {{ catalog_mysql_storage }}
+
+# -------------------------------- carts -----------------------------------
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: carts
+  namespace: {{ namespace }}
+  labels:
+    app.kubernetes.io/part-of: {{ app_name }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: carts
+  namespace: {{ namespace }}
+  labels:
+    app.kubernetes.io/part-of: {{ app_name }}
+data:
+  SPRING_PROFILES_ACTIVE: "dynamodb"
+  CARTS_DYNAMODB_TABLENAME: "Items"
+  CARTS_DYNAMODB_CREATETABLE: "true"
+  CARTS_DYNAMODB_ENDPOINT: "http://carts-dynamodb:8000"
+  AWS_ACCESS_KEY_ID: "key"
+  AWS_SECRET_ACCESS_KEY: "secret"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: carts-dynamodb
+  namespace: {{ namespace }}
+  labels:
+    service: carts-dynamodb
+    app.kubernetes.io/part-of: {{ app_name }}
+spec:
+  ports:
+    - name: dynamodb
+      port: 8000
+      targetPort: 8000
+  selector:
+    service: carts-dynamodb
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: carts
+  namespace: {{ namespace }}
+  labels:
+    service: carts
+    app.kubernetes.io/part-of: {{ app_name }}
+spec:
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+  selector:
+    service: carts
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: carts
+  namespace: {{ namespace }}
+  labels:
+    service: carts
+    app.kubernetes.io/part-of: {{ app_name }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      service: carts
+  template:
+    metadata:
+      labels:
+        service: carts
+        app.kubernetes.io/part-of: {{ app_name }}
+    spec:
+      serviceAccountName: carts
+      securityContext:
+        fsGroup: 1000
+      containers:
+        - name: carts
+          image: {{ retail_registry }}/retail-store-sample-cart:{{ retail_version }}
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: JAVA_OPTS
+              value: "-XX:MaxRAMPercentage=75.0 -Djava.security.egd=file:/dev/urandom"
+          envFrom:
+            - configMapRef:
+                name: carts
+          ports:
+            - name: http
+              containerPort: 8080
+          volumeMounts:
+            - name: tmp-volume
+              mountPath: /tmp
+          resources:
+            limits:
+              cpu: 256m
+              memory: 512Mi
+            requests:
+              cpu: 128m
+              memory: 256Mi
+      volumes:
+        - name: tmp-volume
+          emptyDir:
+            medium: Memory
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: carts-dynamodb
+  namespace: {{ namespace }}
+  labels:
+    service: carts-dynamodb
+    app.kubernetes.io/part-of: {{ app_name }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      service: carts-dynamodb
+  template:
+    metadata:
+      labels:
+        service: carts-dynamodb
+        app.kubernetes.io/part-of: {{ app_name }}
+    spec:
+      containers:
+        - name: dynamodb
+          image: amazon/dynamodb-local:1.13.1
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: dynamodb
+              containerPort: 8000
+          resources:
+            limits:
+              cpu: 256m
+              memory: 256Mi
+            requests:
+              cpu: 128m
+              memory: 128Mi
+
+# -------------------------------- orders ----------------------------------
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: orders
+  namespace: {{ namespace }}
+  labels:
+    app.kubernetes.io/part-of: {{ app_name }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: orders
+  namespace: {{ namespace }}
+  labels:
+    app.kubernetes.io/part-of: {{ app_name }}
+data:
+  SPRING_PROFILES_ACTIVE: "mysql,rabbitmq"
+  SPRING_DATASOURCE_WRITER_URL: "jdbc:mariadb://orders-mysql:3306/orders"
+  SPRING_DATASOURCE_READER_URL: "jdbc:mariadb://orders-mysql:3306/orders"
+  SPRING_RABBITMQ_ADDRESSES: "amqp://orders-rabbitmq:5672"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: orders-mysql
+  namespace: {{ namespace }}
+  labels:
+    service: orders-mysql
+    app.kubernetes.io/part-of: {{ app_name }}
+spec:
+  ports:
+    - name: mysql
+      port: 3306
+      targetPort: 3306
+  selector:
+    service: orders-mysql
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: orders-rabbitmq
+  namespace: {{ namespace }}
+  labels:
+    service: orders-rabbitmq
+    app.kubernetes.io/part-of: {{ app_name }}
+spec:
+  ports:
+    - name: amqp
+      port: 5672
+      targetPort: 5672
+    - name: http
+      port: 15672
+      targetPort: 15672
+  selector:
+    service: orders-rabbitmq
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: orders
+  namespace: {{ namespace }}
+  labels:
+    service: orders
+    app.kubernetes.io/part-of: {{ app_name }}
+spec:
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+  selector:
+    service: orders
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orders
+  namespace: {{ namespace }}
+  labels:
+    service: orders
+    app.kubernetes.io/part-of: {{ app_name }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      service: orders
+  template:
+    metadata:
+      labels:
+        service: orders
+        app.kubernetes.io/part-of: {{ app_name }}
+    spec:
+      serviceAccountName: orders
+      securityContext:
+        fsGroup: 1000
+      containers:
+        - name: orders
+          image: {{ retail_registry }}/retail-store-sample-orders:{{ retail_version }}
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: JAVA_OPTS
+              value: "-XX:MaxRAMPercentage=75.0 -Djava.security.egd=file:/dev/urandom"
+            - name: SPRING_DATASOURCE_WRITER_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: orders-db
+                  key: username
+            - name: SPRING_DATASOURCE_WRITER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: orders-db
+                  key: password
+            - name: SPRING_DATASOURCE_READER_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: orders-db
+                  key: username
+            - name: SPRING_DATASOURCE_READER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: orders-db
+                  key: password
+          envFrom:
+            - secretRef:
+                name: orders-rabbitmq
+            - configMapRef:
+                name: orders
+          ports:
+            - name: http
+              containerPort: 8080
+          volumeMounts:
+            - name: tmp-volume
+              mountPath: /tmp
+          resources:
+            limits:
+              cpu: 256m
+              memory: 512Mi
+            requests:
+              cpu: 128m
+              memory: 256Mi
+      volumes:
+        - name: tmp-volume
+          emptyDir:
+            medium: Memory
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: orders-mysql
+  namespace: {{ namespace }}
+  labels:
+    service: orders-mysql
+    app.kubernetes.io/part-of: {{ app_name }}
+spec:
+  serviceName: orders-mysql
+  replicas: 1
+  selector:
+    matchLabels:
+      service: orders-mysql
+  template:
+    metadata:
+      labels:
+        service: orders-mysql
+        app.kubernetes.io/part-of: {{ app_name }}
+    spec:
+      containers:
+        - name: mysql
+          image: public.ecr.aws/docker/library/mysql:5.7.44
+          imagePullPolicy: IfNotPresent
+          args: ["--ignore-db-dir=lost+found"]
+          ports:
+            - name: mysql
+              containerPort: 3306
+          env:
+            - name: MYSQL_ROOT_PASSWORD
+              value: my-secret-pw
+            - name: MYSQL_DATABASE
+              value: orders
+            - name: MYSQL_USER
+              valueFrom:
+                secretKeyRef:
+                  name: orders-db
+                  key: username
+            - name: MYSQL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: orders-db
+                  key: password
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/mysql
+          resources:
+            limits:
+              cpu: 256m
+              memory: 512Mi
+            requests:
+              cpu: 128m
+              memory: 256Mi
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          app.kubernetes.io/part-of: {{ app_name }}
+      spec:
+        accessModes:
+          - {{ access_mode }}
+{% if storage_class | length > 0 %}
+        storageClassName: {{ storage_class }}
+{% endif %}
+        resources:
+          requests:
+            storage: {{ orders_mysql_storage }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: orders-rabbitmq
+  namespace: {{ namespace }}
+  labels:
+    service: orders-rabbitmq
+    app.kubernetes.io/part-of: {{ app_name }}
+spec:
+  serviceName: orders-rabbitmq
+  replicas: 1
+  selector:
+    matchLabels:
+      service: orders-rabbitmq
+  template:
+    metadata:
+      labels:
+        service: orders-rabbitmq
+        app.kubernetes.io/part-of: {{ app_name }}
+    spec:
+      containers:
+        - name: rabbitmq
+          image: public.ecr.aws/docker/library/rabbitmq:3.13-management
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: amqp
+              containerPort: 5672
+            - name: http
+              containerPort: 15672
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/rabbitmq/mnesia
+          resources:
+            limits:
+              cpu: 256m
+              memory: 512Mi
+            requests:
+              cpu: 128m
+              memory: 256Mi
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          app.kubernetes.io/part-of: {{ app_name }}
+      spec:
+        accessModes:
+          - {{ access_mode }}
+{% if storage_class | length > 0 %}
+        storageClassName: {{ storage_class }}
+{% endif %}
+        resources:
+          requests:
+            storage: {{ orders_rabbitmq_storage }}
+
+# ------------------------------- checkout ---------------------------------
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: checkout
+  namespace: {{ namespace }}
+  labels:
+    app.kubernetes.io/part-of: {{ app_name }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: checkout
+  namespace: {{ namespace }}
+  labels:
+    app.kubernetes.io/part-of: {{ app_name }}
+data:
+  REDIS_URL: "redis://checkout-redis:6379"
+  ENDPOINTS_ORDERS: "http://orders:80"
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: checkout-redis-data
+  namespace: {{ namespace }}
+  labels:
+    app.kubernetes.io/part-of: {{ app_name }}
+spec:
+  accessModes:
+    - {{ access_mode }}
+{% if storage_class | length > 0 %}
+  storageClassName: {{ storage_class }}
+{% endif %}
+  resources:
+    requests:
+      storage: {{ checkout_redis_storage }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: checkout-redis
+  namespace: {{ namespace }}
+  labels:
+    service: checkout-redis
+    app.kubernetes.io/part-of: {{ app_name }}
+spec:
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: 6379
+  selector:
+    service: checkout-redis
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: checkout
+  namespace: {{ namespace }}
+  labels:
+    service: checkout
+    app.kubernetes.io/part-of: {{ app_name }}
+spec:
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+  selector:
+    service: checkout
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: checkout
+  namespace: {{ namespace }}
+  labels:
+    service: checkout
+    app.kubernetes.io/part-of: {{ app_name }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      service: checkout
+  template:
+    metadata:
+      labels:
+        service: checkout
+        app.kubernetes.io/part-of: {{ app_name }}
+    spec:
+      serviceAccountName: checkout
+      securityContext:
+        fsGroup: 1000
+      containers:
+        - name: checkout
+          image: {{ retail_registry }}/retail-store-sample-checkout:{{ retail_version }}
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          envFrom:
+            - configMapRef:
+                name: checkout
+          ports:
+            - name: http
+              containerPort: 8080
+          volumeMounts:
+            - name: tmp-volume
+              mountPath: /tmp
+          resources:
+            limits:
+              cpu: 256m
+              memory: 256Mi
+            requests:
+              cpu: 128m
+              memory: 128Mi
+      volumes:
+        - name: tmp-volume
+          emptyDir:
+            medium: Memory
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: checkout-redis
+  namespace: {{ namespace }}
+  labels:
+    service: checkout-redis
+    app.kubernetes.io/part-of: {{ app_name }}
+spec:
+  replicas: 1
+  # The Redis PVC is ReadWriteOnce, so the old pod must release the EBS volume
+  # before a new one can attach it. Recreate (not the default RollingUpdate)
+  # avoids a deploy deadlock where the new pod blocks on Multi-Attach.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      service: checkout-redis
+  template:
+    metadata:
+      labels:
+        service: checkout-redis
+        app.kubernetes.io/part-of: {{ app_name }}
+    spec:
+      containers:
+        - name: redis
+          image: public.ecr.aws/docker/library/redis:6.0.20-alpine
+          imagePullPolicy: IfNotPresent
+          args: ["--save", "60", "1", "--dir", "/data"]
+          ports:
+            - name: redis
+              containerPort: 6379
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          resources:
+            limits:
+              cpu: 256m
+              memory: 256Mi
+            requests:
+              cpu: 128m
+              memory: 128Mi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: checkout-redis-data
+
+# -------------------------------- assets ----------------------------------
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: assets
+  namespace: {{ namespace }}
+  labels:
+    app.kubernetes.io/part-of: {{ app_name }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: assets
+  namespace: {{ namespace }}
+  labels:
+    app.kubernetes.io/part-of: {{ app_name }}
+data:
+  PORT: "8080"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: assets
+  namespace: {{ namespace }}
+  labels:
+    service: assets
+    app.kubernetes.io/part-of: {{ app_name }}
+spec:
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+  selector:
+    service: assets
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: assets
+  namespace: {{ namespace }}
+  labels:
+    service: assets
+    app.kubernetes.io/part-of: {{ app_name }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      service: assets
+  template:
+    metadata:
+      labels:
+        service: assets
+        app.kubernetes.io/part-of: {{ app_name }}
+    spec:
+      serviceAccountName: assets
+      containers:
+        - name: assets
+          image: {{ retail_registry }}/retail-store-sample-assets:{{ retail_version }}
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop: ["ALL"]
+          envFrom:
+            - configMapRef:
+                name: assets
+          ports:
+            - name: http
+              containerPort: 8080
+          resources:
+            limits:
+              cpu: 128m
+              memory: 128Mi
+            requests:
+              cpu: 64m
+              memory: 64Mi
+
+# ---------------------------------- ui ------------------------------------
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ui
+  namespace: {{ namespace }}
+  labels:
+    app.kubernetes.io/part-of: {{ app_name }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ui
+  namespace: {{ namespace }}
+  labels:
+    app.kubernetes.io/part-of: {{ app_name }}
+data:
+  ENDPOINTS_CATALOG: "http://catalog:80"
+  ENDPOINTS_CARTS: "http://carts:80"
+  ENDPOINTS_CHECKOUT: "http://checkout:80"
+  ENDPOINTS_ORDERS: "http://orders:80"
+  ENDPOINTS_ASSETS: "http://assets:80"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ui
+  namespace: {{ namespace }}
+  labels:
+    service: ui
+    app.kubernetes.io/part-of: {{ app_name }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+  selector:
+    service: ui
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ui
+  namespace: {{ namespace }}
+  labels:
+    service: ui
+    app.kubernetes.io/part-of: {{ app_name }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      service: ui
+  template:
+    metadata:
+      labels:
+        service: ui
+        app.kubernetes.io/part-of: {{ app_name }}
+    spec:
+      serviceAccountName: ui
+      securityContext:
+        fsGroup: 1000
+      containers:
+        - name: ui
+          image: {{ retail_registry }}/retail-store-sample-ui:{{ retail_version }}
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            readOnlyRootFilesystem: true
+            capabilities:
+              add: ["NET_BIND_SERVICE"]
+              drop: ["ALL"]
+          env:
+            - name: JAVA_OPTS
+              value: "-XX:MaxRAMPercentage=75.0 -Djava.security.egd=file:/dev/urandom"
+          envFrom:
+            - configMapRef:
+                name: ui
+          ports:
+            - name: http
+              containerPort: 8080
+          volumeMounts:
+            - name: tmp-volume
+              mountPath: /tmp
+          resources:
+            limits:
+              cpu: 256m
+              memory: 512Mi
+            requests:
+              cpu: 128m
+              memory: 256Mi
+      volumes:
+        - name: tmp-volume
+          emptyDir:
+            medium: Memory
+{% if is_openshift | default(false) | bool %}
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: ui
+  namespace: {{ namespace }}
+  labels:
+    service: ui
+    app.kubernetes.io/part-of: {{ app_name }}
+spec:
+  path: "/"
+  port:
+    targetPort: http
+  to:
+    kind: Service
+    name: ui
+{% endif %}
+{% if with_ingress | default(false) | bool and not (is_openshift | default(false) | bool) %}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ui
+  namespace: {{ namespace }}
+  labels:
+    service: ui
+    app.kubernetes.io/part-of: {{ app_name }}
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+spec:
+  ingressClassName: {{ ingress_class_name }}
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: ui
+                port:
+                  number: 80
+{% endif %}
