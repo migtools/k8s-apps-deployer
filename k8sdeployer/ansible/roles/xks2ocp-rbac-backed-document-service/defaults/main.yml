@@ -1,0 +1,14 @@
+---
+app_name: xks2ocp-rbac-backed-document-service
+service_account_name: document-service
+database_name: documents
+database_user: documents
+database_password: documents-test-password
+postgres_image: quay.io/sclorg/postgresql-16-c9s:20261104
+storage_size: 2Gi
+storage_class: ""
+access_mode: ReadWriteOnce
+non_admin_user: false
+with_cleanup: false
+with_deploy: false
+with_validate: false

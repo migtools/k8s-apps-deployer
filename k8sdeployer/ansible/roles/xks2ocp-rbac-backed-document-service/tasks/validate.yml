@@ -1,0 +1,51 @@
+---
+- name: Wait for document API
+  k8s_info:
+    kind: Pod
+    namespace: "{{ namespace }}"
+    label_selectors: ["app={{ app_name }}-api"]
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+  register: api_pod
+  until: api_pod.resources | length == 1 and api_pod.resources[0].status.containerStatuses[0].ready | default(false)
+  retries: 30
+  delay: 10
+
+- name: Verify documents and RBAC-backed policy through API
+  kubernetes.core.k8s_exec:
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+    namespace: "{{ namespace }}"
+    pod: "{{ api_pod.resources[0].metadata.name }}"
+    container: document-api
+    command: >-
+      python3 -c "from urllib.request import urlopen; print(urlopen('http://127.0.0.1:8080/documents').read().decode())"
+  register: documents_result
+  changed_when: false
+
+- assert:
+    that:
+      - documents_result.rc == 0
+      - >-
+        documents_result.stdout | trim == '{"count": 3, "digest": "9c49b3cb0482d7a74bd42d00026a5a48", "policy": "versioned"}'
+
+- name: Verify document API write and read
+  kubernetes.core.k8s_exec:
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+    namespace: "{{ namespace }}"
+    pod: "{{ api_pod.resources[0].metadata.name }}"
+    container: document-api
+    command: >-
+      python3 -c "from urllib.request import Request, urlopen; print(urlopen(Request('http://127.0.0.1:8080/documents/validation', method='POST')).read().decode())"
+  register: write_result
+  changed_when: false
+
+- assert:
+    that:
+      - write_result.rc == 0
+      - >-
+        write_result.stdout | trim == '{"content": "validated", "policy": "versioned"}'
