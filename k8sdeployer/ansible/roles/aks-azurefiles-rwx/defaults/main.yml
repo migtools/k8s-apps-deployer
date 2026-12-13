@@ -1,0 +1,5 @@
+---
+aks_azurefiles_storage_class: azurefile-csi
+aks_azurefiles_storage_size: 5Gi
+aks_azurefiles_wait_retries: 60
+aks_azurefiles_validation: persistence

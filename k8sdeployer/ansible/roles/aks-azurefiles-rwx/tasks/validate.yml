@@ -1,0 +1,73 @@
+---
+- name: Check the requested validation mode
+  ansible.builtin.assert:
+    that: aks_azurefiles_validation in ['seed', 'read-only', 'persistence']
+
+- name: Check the existing source StorageClass
+  import_tasks: storage-class.yml
+
+- name: Check the source claim and replicas before any writes
+  import_tasks: source.yml
+
+- name: Explicitly seed each replica's file if missing
+  kubernetes.core.k8s_exec:
+    namespace: "{{ namespace }}"
+    pod: "{{ item }}"
+    container: fixture
+    command: >-
+      /bin/sh -ec {{ ('test "$(id -u)" -ne 0; cd /mnt/azure; '
+        ~ 'file="replica-$1.txt"; if [ ! -e "$file" ]; then set -C; '
+        ~ 'printf "AKS Azure Files RWX fixture replica %s\\n" "$1" > "$file"; echo created; fi') | quote }}
+      seed {{ ordinal }}
+  register: aks_azurefiles_seed
+  changed_when: aks_azurefiles_seed.stdout | default('') | trim == 'created'
+  failed_when: aks_azurefiles_seed.rc | default(1) != 0
+  loop: "{{ aks_azurefiles_pod_names }}"
+  loop_control:
+    index_var: ordinal
+  when: aks_azurefiles_validation == 'seed'
+
+- name: Read both originals from each replica
+  import_tasks: checksums.yml
+
+- name: Verify persistence across recreation, then test writes
+  when: aks_azurefiles_validation == 'persistence'
+  block:
+    - name: Record the original pods and claim
+      ansible.builtin.set_fact:
+        aks_azurefiles_old_uids: "{{ aks_azurefiles_pods.resources | map(attribute='metadata.uid') | list }}"
+        aks_azurefiles_claim_uid: "{{ aks_azurefiles_claim.resources[0].metadata.uid }}"
+
+    - name: Recreate both pods without changing the StatefulSet or PVC
+      kubernetes.core.k8s:
+        kind: Pod
+        namespace: "{{ namespace }}"
+        name: "{{ item }}"
+        state: absent
+        delete_options:
+          preconditions:
+            uid: "{{ (aks_azurefiles_pods.resources | selectattr('metadata.name', 'equalto', item) | first).metadata.uid }}"
+      loop: "{{ aks_azurefiles_pod_names }}"
+
+    - name: Check replacement pods and claim binding
+      import_tasks: source.yml
+
+    - name: Require the original claim after recreation
+      ansible.builtin.assert:
+        that: aks_azurefiles_claim.resources[0].metadata.uid == aks_azurefiles_claim_uid
+
+    - name: Verify originals after recreation before any new writes
+      import_tasks: checksums.yml
+
+    - name: Write and read a fresh probe as the application user in each replica
+      kubernetes.core.k8s_exec:
+        namespace: "{{ namespace }}"
+        pod: "{{ item }}"
+        container: fixture
+        command: >-
+          /bin/sh -ec 'test "$(id -u)" -ne 0; id; cd /mnt/azure; stat -c "%u:%g %a %n" . replica-*.txt;
+          probe=$(mktemp .rwx-probe.XXXXXX); trap "rm -f \"$probe\"" EXIT;
+          printf "%s\n" "$probe" > "$probe"; test "$(cat "$probe")" = "$probe"'
+      register: aks_azurefiles_probe
+      failed_when: aks_azurefiles_probe.rc | default(1) != 0
+      loop: "{{ aks_azurefiles_pod_names }}"

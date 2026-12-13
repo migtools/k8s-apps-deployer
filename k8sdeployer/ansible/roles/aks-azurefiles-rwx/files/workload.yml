@@ -1,0 +1,65 @@
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: aks-azurefiles-rwx
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: aks-azurefiles-rwx
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: aks-azurefiles-rwx
+spec:
+  replicas: 2
+  serviceName: aks-azurefiles-rwx
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: aks-azurefiles-rwx
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: aks-azurefiles-rwx
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/os: linux
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: aks-azurefiles-rwx
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: fixture
+          image: docker.io/library/busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+          # Seeding and probes are explicit execs, never container startup actions.
+          command: ["/bin/sleep", "infinity"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 8Mi
+            limits:
+              memory: 32Mi
+          volumeMounts:
+            - name: data
+              mountPath: /mnt/azure
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: aks-azurefiles-rwx

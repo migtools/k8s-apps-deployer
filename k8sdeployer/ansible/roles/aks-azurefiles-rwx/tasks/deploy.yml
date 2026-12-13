@@ -1,0 +1,25 @@
+---
+- name: Check the existing source StorageClass
+  import_tasks: storage-class.yml
+
+- name: Ensure the fixture namespace exists
+  kubernetes.core.k8s:
+    api_version: v1
+    kind: Namespace
+    name: "{{ namespace }}"
+  when: not (non_admin_user | default(false) | bool)
+
+- name: Apply the shared claim
+  kubernetes.core.k8s:
+    namespace: "{{ namespace }}"
+    apply: true
+    definition: "{{ lookup('ansible.builtin.template', 'pvc.yml.j2') | from_yaml }}"
+
+- name: Apply the headless Service and StatefulSet
+  kubernetes.core.k8s:
+    namespace: "{{ namespace }}"
+    apply: true
+    definition: "{{ lookup('ansible.builtin.file', 'workload.yml') | from_yaml_all | list }}"
+
+- name: Check source binding and placement
+  import_tasks: source.yml

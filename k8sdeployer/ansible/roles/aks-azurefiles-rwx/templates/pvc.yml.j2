@@ -1,0 +1,13 @@
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: aks-azurefiles-rwx
+spec:
+  storageClassName: {{ aks_azurefiles_storage_class | to_json }}
+  volumeMode: Filesystem
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: {{ aks_azurefiles_storage_size | to_json }}
