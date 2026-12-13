@@ -1,0 +1,105 @@
+---
+- name: Check validation prerequisites and policies
+  vars:
+    aks_cilium_orders_action: validate
+    aks_cilium_orders_target: "{{ aks_cilium_orders_validate_target | bool }}"
+  block:
+    - name: Check API availability and permissions
+      ansible.builtin.include_tasks: preflight.yml
+
+    - name: Check policy inventory
+      ansible.builtin.include_tasks: policies.yml
+
+- name: Wait for the orders workload without redeploying or reseeding
+  ansible.builtin.import_tasks: ready.yml
+
+- name: Give the policy controller time to reconcile before testing traffic
+  ansible.builtin.pause:
+    seconds: "{{ aks_cilium_orders_policy_settle_seconds }}"
+
+- name: Run both client controls
+  block:
+    - name: Start fresh allowed and denied client Jobs
+      kubernetes.core.k8s:
+        state: present
+        namespace: "{{ namespace }}"
+        definition:
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            generateName: "aks-cilium-orders-{{ item }}-"
+            labels:
+              app.kubernetes.io/part-of: aks-cilium-orders
+              app.kubernetes.io/component: validation
+          spec:
+            backoffLimit: 0
+            activeDeadlineSeconds: 180
+            ttlSecondsAfterFinished: 600
+            template:
+              metadata:
+                labels: {app: "aks-cilium-orders-{{ item }}"}
+              spec:
+                restartPolicy: Never
+                automountServiceAccountToken: false
+                nodeSelector: {kubernetes.io/os: linux}
+                securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+                containers:
+                  - name: validate
+                    image: quay.io/sclorg/postgresql-16-c9s:20261104
+                    command: [python3, -c]
+                    args: "{{ [lookup('ansible.builtin.file', 'validate.py'), item] }}"
+                    securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+      register: aks_cilium_orders_jobs
+      loop: [allowed, denied]
+
+    - name: Wait for each Job to complete or fail
+      kubernetes.core.k8s_info:
+        api_version: batch/v1
+        kind: Job
+        name: "{{ item.result.metadata.name }}"
+        namespace: "{{ namespace }}"
+      register: aks_cilium_orders_job_status
+      until: >-
+        aks_cilium_orders_job_status.resources | length == 1 and
+        (aks_cilium_orders_job_status.resources[0].status.conditions | default([])
+         | selectattr('status', 'equalto', 'True')
+         | selectattr('type', 'in', ['Complete', 'Failed']) | list | length) > 0
+      retries: 45
+      delay: 5
+      loop: "{{ aks_cilium_orders_jobs.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Read client logs
+      kubernetes.core.k8s_log:
+        api_version: batch/v1
+        kind: Job
+        name: "{{ item.result.metadata.name }}"
+        namespace: "{{ namespace }}"
+      register: aks_cilium_orders_client_logs
+      loop: "{{ aks_cilium_orders_jobs.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Require successful checks from both clients
+      vars:
+        job: "{{ aks_cilium_orders_job_status.results[item].resources[0] }}"
+        log: "{{ aks_cilium_orders_client_logs.results[item].log | trim }}"
+      ansible.builtin.assert:
+        that: job.status.succeeded | default(0) == 1
+        success_msg: "{{ log }}"
+        fail_msg: "{{ job.metadata.name }} failed: {{ log }}"
+      loop: "{{ range(aks_cilium_orders_jobs.results | length) | list }}"
+  always:
+    - name: Delete the Jobs created for this validation
+      kubernetes.core.k8s:
+        state: absent
+        api_version: batch/v1
+        kind: Job
+        name: "{{ item.result.metadata.name }}"
+        namespace: "{{ namespace }}"
+        delete_options: {propagationPolicy: Foreground}
+        wait: true
+      loop: "{{ aks_cilium_orders_jobs.results | default([]) | selectattr('result.metadata.name', 'defined') | list }}"
+      loop_control:
+        label: "{{ item.item }}"

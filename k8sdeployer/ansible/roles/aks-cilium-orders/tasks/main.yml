@@ -1,0 +1,23 @@
+---
+- name: Run AKS Cilium orders actions
+  module_defaults:
+    kubernetes.core.k8s: &connection
+      host: "{{ server | default(omit, true) }}"
+      # Passing both host and token would skip the selected kubeconfig's CA.
+      api_key: "{{ omit if context is defined else token | default(omit, true) }}"
+      verify_ssl: "{{ verify_ssl | default(true) }}"
+      context: "{{ context | default(omit) }}"
+    kubernetes.core.k8s_info: *connection
+    kubernetes.core.k8s_log: *connection
+  block:
+    - name: Deploy AKS Cilium orders
+      ansible.builtin.import_tasks: deploy.yml
+      when: with_deploy | bool
+
+    - name: Validate orders traffic
+      ansible.builtin.import_tasks: validate.yml
+      when: with_validate | bool
+
+    - name: Remove AKS Cilium orders
+      ansible.builtin.import_tasks: cleanup.yml
+      when: with_cleanup | bool

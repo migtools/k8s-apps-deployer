@@ -1,0 +1,194 @@
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: aks-cilium-orders-api
+  labels: {app.kubernetes.io/part-of: aks-cilium-orders}
+spec:
+  endpointSelector:
+    matchLabels: {app: aks-cilium-orders-api}
+  ingress:
+    - fromEndpoints:
+        - matchLabels: {app: aks-cilium-orders-allowed}
+      toPorts:
+        - ports: [{port: "8080", protocol: TCP}]
+  egress:
+    - toEndpoints:
+        - matchLabels: {app: aks-cilium-orders-postgresql}
+      toPorts:
+        - ports: [{port: "5432", protocol: TCP}]
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: aks-cilium-orders-postgresql
+  labels: {app.kubernetes.io/part-of: aks-cilium-orders}
+spec:
+  endpointSelector:
+    matchLabels: {app: aks-cilium-orders-postgresql}
+  ingress:
+    - fromEndpoints:
+        - matchLabels: {app: aks-cilium-orders-api}
+      toPorts:
+        - ports: [{port: "5432", protocol: TCP}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: aks-cilium-orders
+  labels: {app.kubernetes.io/part-of: aks-cilium-orders}
+data:
+  seed.sh: |
+    psql -v ON_ERROR_STOP=1 -U "$POSTGRESQL_USER" -d "$POSTGRESQL_DATABASE" <<'SQL'
+    CREATE TABLE IF NOT EXISTS orders (
+        order_id text PRIMARY KEY, customer text NOT NULL,
+        amount_cents integer NOT NULL, status text NOT NULL
+    );
+    INSERT INTO orders VALUES
+        ('order-1001','customer-a',1299,'pending'),
+        ('order-1002','customer-b',4599,'paid'),
+        ('order-1003','customer-a',799,'shipped')
+    ON CONFLICT (order_id) DO NOTHING;
+    SQL
+  server.py: |
+    import json
+    import subprocess
+    import uuid
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    def query(sql):
+        result = subprocess.run(
+            ["psql", "-tA", "-v", "ON_ERROR_STOP=1", "-c", sql],
+            text=True, capture_output=True, check=True, timeout=5)
+        return result.stdout.strip()
+
+    class Handler(BaseHTTPRequestHandler):
+        def respond(self, status, body):
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(body).encode())
+
+        def do_GET(self):
+            if self.path == "/healthz":
+                query("SELECT 1")
+                return self.respond(200, {"status": "ok"})
+            if self.path == "/orders":
+                value = query("SELECT count(*) || '|' || md5(string_agg(order_id || ':' || customer || ':' || amount_cents || ':' || status, ',' ORDER BY order_id)) FROM orders WHERE order_id IN ('order-1001','order-1002','order-1003')")
+                count, digest = value.split("|")
+                return self.respond(200, {"count": int(count), "digest": digest})
+            if self.path == "/orders/validation":
+                token = query("SELECT customer FROM orders WHERE order_id = 'order-validation'")
+                return self.respond(200, {"token": token})
+            return self.respond(404, {"error": "not found"})
+
+        def do_POST(self):
+            path, _, raw_token = self.path.rpartition("/")
+            if path != "/orders/validation":
+                return self.respond(404, {"error": "not found"})
+            try:
+                token = str(uuid.UUID(raw_token))
+            except ValueError:
+                return self.respond(400, {"error": "expected UUID"})
+            query("INSERT INTO orders VALUES "
+                  f"('order-validation','{token}',1,'validated') "
+                  "ON CONFLICT (order_id) DO UPDATE SET customer = EXCLUDED.customer")
+            return self.respond(200, {"status": "validated"})
+
+    ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: aks-cilium-orders-postgresql
+  labels: {app.kubernetes.io/part-of: aks-cilium-orders}
+spec:
+  type: ClusterIP
+  selector: {app: aks-cilium-orders-postgresql}
+  ports: [{name: postgresql, port: 5432}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: aks-cilium-orders-api
+  labels: {app.kubernetes.io/part-of: aks-cilium-orders}
+spec:
+  type: ClusterIP
+  selector: {app: aks-cilium-orders-api}
+  ports: [{name: http, port: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aks-cilium-orders-postgresql
+  labels: {app.kubernetes.io/part-of: aks-cilium-orders}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: aks-cilium-orders-postgresql}}
+  template:
+    metadata:
+      labels: {app: aks-cilium-orders-postgresql, app.kubernetes.io/part-of: aks-cilium-orders}
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector: {kubernetes.io/os: linux}
+      securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: postgresql
+          image: quay.io/sclorg/postgresql-16-c9s:20261104
+          ports: [{name: postgresql, containerPort: 5432}]
+          env:
+            - {name: POSTGRESQL_DATABASE, valueFrom: {secretKeyRef: {name: aks-cilium-orders, key: database}}}
+            - {name: POSTGRESQL_USER, valueFrom: {secretKeyRef: {name: aks-cilium-orders, key: username}}}
+            - {name: POSTGRESQL_PASSWORD, valueFrom: {secretKeyRef: {name: aks-cilium-orders, key: password}}}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          readinessProbe:
+            exec: {command: [pg_isready, -h, 127.0.0.1]}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/pgsql/data}
+            - {name: config, mountPath: /opt/app-root/src/postgresql-start/seed.sh, subPath: seed.sh, readOnly: true}
+      volumes:
+        - {name: data, emptyDir: {}}
+        - {name: config, configMap: {name: aks-cilium-orders}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aks-cilium-orders-api
+  labels: {app.kubernetes.io/part-of: aks-cilium-orders}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: aks-cilium-orders-api}}
+  template:
+    metadata:
+      labels: {app: aks-cilium-orders-api, app.kubernetes.io/part-of: aks-cilium-orders}
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector: {kubernetes.io/os: linux}
+      securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: orders-api
+          image: quay.io/sclorg/postgresql-16-c9s:20261104
+          command: [python3, /opt/orders-api/server.py]
+          ports: [{name: http, containerPort: 8080}]
+          env:
+            - {name: PGHOST, value: aks-cilium-orders-postgresql}
+            - {name: PGCONNECT_TIMEOUT, value: "3"}
+            - {name: PGDATABASE, valueFrom: {secretKeyRef: {name: aks-cilium-orders, key: database}}}
+            - {name: PGUSER, valueFrom: {secretKeyRef: {name: aks-cilium-orders, key: username}}}
+            - {name: PGPASSWORD, valueFrom: {secretKeyRef: {name: aks-cilium-orders, key: password}}}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          readinessProbe:
+            exec:
+              command: [python3, -c, 'from urllib.request import urlopen; urlopen("http://127.0.0.1:8080/healthz", timeout=4).close()']
+            timeoutSeconds: 5
+          volumeMounts:
+            - {name: config, mountPath: /opt/orders-api, readOnly: true}
+      volumes:
+        - {name: config, configMap: {name: aks-cilium-orders}}
