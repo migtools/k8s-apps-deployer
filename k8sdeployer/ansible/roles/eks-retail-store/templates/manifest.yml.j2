@@ -1022,3 +1022,27 @@ spec:
                 port:
                   number: 80
 {% endif %}
+{% if with_security_group_policy | default(false) | bool and pod_security_group_ids | default([]) | length > 0 and not (is_openshift | default(false) | bool) %}
+---
+# AWS VPC-CNI "security groups for Pods" (EKS only, vpcresources.k8s.aws/v1beta1).
+# Source-side migration fixture: no controller exists on OpenShift, so the target
+# transform drops this object. Attaches EC2 security groups to the ui tier pods;
+# gated so the role still applies cleanly where the CRD is absent.
+apiVersion: vpcresources.k8s.aws/v1beta1
+kind: SecurityGroupPolicy
+metadata:
+  name: ui-pod-sg
+  namespace: {{ namespace }}
+  labels:
+    service: ui
+    app.kubernetes.io/part-of: {{ app_name }}
+spec:
+  podSelector:
+    matchLabels:
+      service: ui
+  securityGroups:
+    groupIds:
+{% for sg_id in pod_security_group_ids %}
+      - {{ sg_id }}
+{% endfor %}
+{% endif %}

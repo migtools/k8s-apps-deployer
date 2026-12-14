@@ -161,3 +161,35 @@
   delay: 15
   changed_when: false
   when: not (is_openshift | default(false) | bool)
+
+# SecurityGroupPolicy coverage. This is an EKS-only VPC-CNI CRD with no OpenShift
+# equivalent, so it is only asserted on the source cluster. On the OpenShift
+# target the object is expected to be dropped by the transform (no controller,
+# and the CRD is not even registered there), so this check is intentionally
+# skipped on OpenShift rather than asserting its absence.
+- name: Verify the SecurityGroupPolicy exists on the source (EKS only)
+  k8s_info:
+    api_version: vpcresources.k8s.aws/v1beta1
+    kind: SecurityGroupPolicy
+    namespace: "{{ namespace }}"
+    name: ui-pod-sg
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+  register: sgp
+  when:
+    - with_security_group_policy | default(false) | bool
+    - not (is_openshift | default(false) | bool)
+
+- name: Assert the SecurityGroupPolicy was created with its security groups
+  assert:
+    that:
+      - sgp.resources | default([]) | length == 1
+      - (sgp.resources | first).spec.securityGroups.groupIds | default([]) | length > 0
+    fail_msg: >-
+      Expected a SecurityGroupPolicy 'ui-pod-sg' with at least one security group
+      in {{ namespace }}, but none was found. The VPC-CNI CRD may be missing or
+      the object failed to apply.
+  when:
+    - with_security_group_policy | default(false) | bool
+    - not (is_openshift | default(false) | bool)

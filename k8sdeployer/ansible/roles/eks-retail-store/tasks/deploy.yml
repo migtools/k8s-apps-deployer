@@ -1,4 +1,17 @@
 ---
+# A SecurityGroupPolicy needs 1-5 real VPC security-group IDs; fail fast rather
+# than silently rendering nothing if the fixture is enabled without them.
+- name: Require security-group IDs when the SecurityGroupPolicy fixture is enabled
+  assert:
+    that:
+      - pod_security_group_ids | default([]) | length >= 1
+      - pod_security_group_ids | default([]) | length <= 5
+    fail_msg: >-
+      with_security_group_policy is true but pod_security_group_ids is not set to
+      1-5 valid VPC security-group IDs. Set pod_security_group_ids (e.g.
+      ['sg-0123456789abcdef0']) or leave with_security_group_policy false.
+  when: with_security_group_policy | default(false) | bool
+
 - name: Ensure namespace exists
   k8s:
     state: present
