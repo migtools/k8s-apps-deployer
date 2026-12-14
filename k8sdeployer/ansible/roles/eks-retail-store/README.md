@@ -81,8 +81,19 @@ only exists on an EKS cluster running the Amazon VPC CNI — enabling it on
 kind/AKS/GKE/OpenShift would fail the apply. The object applies whenever the CRD
 is registered; it only *binds* pods to a branch ENI when the VPC CNI has
 `ENABLE_POD_ENI=true`, which is irrelevant to the export/transform coverage this
-fixture provides. Pass the same two variables to `remove` so the object is
-re-rendered and deleted on cleanup.
+fixture provides.
+
+The source-side `SecurityGroupPolicy` assertions in `validate` are gated on the
+same flag, so pass `with_security_group_policy: true` to `validate` as well or
+the checks silently skip:
+
+```bash
+k8sdeploy validate eks-retail-store -n retail \
+  -e '{"with_security_group_policy": true}'
+```
+
+Pass the same two variables to `remove` so the object is re-rendered and deleted
+on cleanup.
 
 > **`CNINode`** (`vpcresources.k8s.aws/v1alpha1`) is **not** created by this role.
 > It is a node-scoped resource the VPC CNI maintains per node; it is not authored
