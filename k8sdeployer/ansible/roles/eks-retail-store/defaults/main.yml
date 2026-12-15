@@ -40,6 +40,20 @@ rabbitmq_password: guest
 with_ingress: false
 ingress_class_name: "alb"
 
+# AWS VPC-CNI "security groups for Pods". A SecurityGroupPolicy
+# (vpcresources.k8s.aws/v1beta1) is an EKS-only CRD with no OpenShift equivalent,
+# so it is a pure source-side migration fixture: crane exports it, and the target
+# transform must drop it (no controller on OCP). Off by default because the CRD
+# only exists on an EKS cluster running the Amazon VPC CNI -- rendering it on
+# kind/AKS/GKE/OpenShift would fail the apply.
+#
+# When enabled you MUST supply real security-group IDs from the cluster VPC (1-5).
+# The object applies cleanly whenever the CRD is registered; it only *binds* pods
+# to an ENI when the VPC CNI has ENABLE_POD_ENI=true, which is irrelevant to the
+# export/transform coverage this fixture provides.
+with_security_group_policy: false
+pod_security_group_ids: []
+
 # Set true when deploying as a non cluster-admin user (skips Namespace lifecycle).
 non_admin_user: false
 

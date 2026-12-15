@@ -31,6 +31,11 @@ The EKS-to-OpenShift regression surface:
   identity so the destination namespace assigns its permitted range.
 - **Internet-facing entry** — a Service/`alb` Ingress on EKS that becomes a
   `Route` on OpenShift.
+- **AWS-only CRD (`SecurityGroupPolicy`)** — optional, off by default. The
+  VPC-CNI "security groups for Pods" resource
+  (`vpcresources.k8s.aws/v1beta1`) has no OpenShift equivalent, so the
+  transform must drop it. See [Security groups for Pods](#security-groups-for-pods-eks-only)
+  below.
 
 Like the other xks2ocp fixtures, this is intentionally **not** an
 OpenShift-source-compatible app; it is a source fixture for the migration path.
@@ -60,6 +65,41 @@ To expose the UI through an AWS ALB (needs the AWS Load Balancer Controller):
 k8sdeploy deploy eks-retail-store -n retail -e '{"with_ingress": true}'
 ```
 
+### Security groups for Pods (EKS only)
+
+To also exercise the AWS-only `SecurityGroupPolicy` CRD, enable it and pass 1-5
+real security-group IDs from the cluster VPC:
+
+```bash
+k8sdeploy deploy eks-retail-store -n retail \
+  -e '{"with_security_group_policy": true, "pod_security_group_ids": ["sg-0123456789abcdef0"]}'
+```
+
+This renders a `SecurityGroupPolicy` (`vpcresources.k8s.aws/v1beta1`) named
+`ui-pod-sg` that selects the `ui` tier. It is **off by default** because the CRD
+only exists on an EKS cluster running the Amazon VPC CNI — enabling it on
+kind/AKS/GKE/OpenShift would fail the apply. The object applies whenever the CRD
+is registered; it only *binds* pods to a branch ENI when the VPC CNI has
+`ENABLE_POD_ENI=true`, which is irrelevant to the export/transform coverage this
+fixture provides.
+
+The source-side `SecurityGroupPolicy` assertions in `validate` are gated on the
+same flag, so pass `with_security_group_policy: true` to `validate` as well or
+the checks silently skip:
+
+```bash
+k8sdeploy validate eks-retail-store -n retail \
+  -e '{"with_security_group_policy": true}'
+```
+
+Pass the same two variables to `remove` so the object is re-rendered and deleted
+on cleanup.
+
+> **`CNINode`** (`vpcresources.k8s.aws/v1alpha1`) is **not** created by this role.
+> It is a node-scoped resource the VPC CNI maintains per node; it is not authored
+> in a manifest and is not part of a namespace export. It is listed in the
+> coverage doc as observational only.
+
 ## Export and migrate with Crane
 
 Export the `retail` namespace, run the transform, and apply to the OpenShift
@@ -72,6 +112,7 @@ destination per the standard crane pipeline. No fixture-specific flags required.
 | PVCs (catalog/orders/rabbitmq/redis) | `gp3` / default class | destination default class |
 | App Deployments | `runAsUser` / `fsGroup: 1000` | explicit identity removed; SCC-assigned |
 | UI entry point | `alb` Ingress (if enabled) | `Route` |
+| `SecurityGroupPolicy` (if enabled) | VPC-CNI pod security groups | **dropped** — no controller / CRD on OpenShift |
 
 ## Validate on OpenShift
 
