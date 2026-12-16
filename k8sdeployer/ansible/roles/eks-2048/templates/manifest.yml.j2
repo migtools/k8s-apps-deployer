@@ -1,0 +1,103 @@
+# AWS "2048" game - EKS->OpenShift ingress smoke test.
+#
+#   Service (ClusterIP) -> Deployment (nginx serving the game on :80)
+#   + an "alb" Ingress on EKS, or a Route on OpenShift.
+#
+# Everything here migrates cleanly except the entry point: the alb IngressClass
+# and alb.ingress.kubernetes.io/* annotations are AWS-only and must become a
+# Route (or OpenShift-router Ingress) on the target.
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ui
+  namespace: {{ namespace }}
+  labels:
+    service: ui
+    app.kubernetes.io/part-of: {{ app_name }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 80
+      targetPort: 80
+  selector:
+    service: ui
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ui
+  namespace: {{ namespace }}
+  labels:
+    service: ui
+    app.kubernetes.io/part-of: {{ app_name }}
+spec:
+  replicas: {{ replicas }}
+  selector:
+    matchLabels:
+      service: ui
+  template:
+    metadata:
+      labels:
+        service: ui
+        app.kubernetes.io/part-of: {{ app_name }}
+    spec:
+      containers:
+        - name: ui
+          image: {{ image }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 80
+          resources:
+            limits:
+              cpu: 128m
+              memory: 128Mi
+            requests:
+              cpu: 64m
+              memory: 64Mi
+{% if is_openshift | default(false) | bool %}
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: ui
+  namespace: {{ namespace }}
+  labels:
+    service: ui
+    app.kubernetes.io/part-of: {{ app_name }}
+spec:
+  path: "/"
+  port:
+    targetPort: http
+  to:
+    kind: Service
+    name: ui
+{% endif %}
+{% if with_ingress | default(false) | bool and not (is_openshift | default(false) | bool) %}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ui
+  namespace: {{ namespace }}
+  labels:
+    service: ui
+    app.kubernetes.io/part-of: {{ app_name }}
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+spec:
+  ingressClassName: {{ ingress_class_name }}
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: ui
+                port:
+                  number: 80
+{% endif %}
