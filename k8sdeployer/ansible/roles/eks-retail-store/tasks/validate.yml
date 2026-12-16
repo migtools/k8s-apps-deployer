@@ -118,13 +118,18 @@
       did not survive the transform.
   when: is_openshift | default(false) | bool
 
-- name: Verify the UI responds through the Route (OpenShift only)
+- name: Verify the UI catalog storefront responds through the Route (OpenShift only)
   ansible.builtin.uri:
-    url: "http://{{ retail_route.resources[0].spec.host }}"
+    # Hit the catalog page (not "/", which 303-redirects) and require both a
+    # 200 and real storefront markup, so an error/redirect page can't pass.
+    url: "http://{{ retail_route.resources[0].spec.host }}/catalog"
     method: GET
     status_code: 200
+    return_content: true
   register: route_probe
-  until: route_probe.status == 200
+  until:
+    - route_probe.status | default(0) == 200
+    - "'category-menu' in (route_probe.content | default(''))"
   retries: 10
   delay: 15
   when: is_openshift | default(false) | bool
@@ -146,7 +151,7 @@
   delay: 5
   when: not (is_openshift | default(false) | bool)
 
-- name: Verify the UI serves the storefront from inside the pod (non-OpenShift)
+- name: Verify the UI serves the catalog storefront from inside the pod (non-OpenShift)
   kubernetes.core.k8s_exec:
     host: "{{ server }}"
     api_key: "{{ token }}"
@@ -154,7 +159,13 @@
     namespace: "{{ namespace }}"
     pod: "{{ (ui_pod.resources | first).metadata.name }}"
     container: ui
-    command: /bin/sh -c "curl -sSf http://127.0.0.1:8080/utility/healthz || curl -sSf http://127.0.0.1:8080/"
+    # Probe the catalog page following redirects and require BOTH HTTP 200 and
+    # storefront markup. "/" 303-redirects and "/utility/healthz" 404s on the UI;
+    # curl -f alone accepts the redirect as success without loading the page.
+    command: >-
+      /bin/sh -c 'out=$(curl -sS -L -w "\n%{http_code}" http://127.0.0.1:8080/catalog);
+      printf "%s" "$out" | grep -q "category-menu" &&
+      [ "$(printf "%s" "$out" | tail -n1)" = "200" ]'
   register: ui_probe
   until: ui_probe.rc == 0
   retries: 10
