@@ -7,6 +7,21 @@
     api_key: "{{ token }}"
     verify_ssl: "{{ verify_ssl }}"
 
+# The Route is not part of the deploy manifest (it only exists on OpenShift as the
+# xks2ocp migration output), so remove it explicitly for non-admin cleanup where
+# the namespace is not deleted.
+- name: Remove the migrated UI Route (OpenShift only)
+  k8s:
+    state: absent
+    api_version: route.openshift.io/v1
+    kind: Route
+    namespace: "{{ namespace }}"
+    name: ui
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+  when: is_openshift | default(false) | bool
+
 - name: Remove namespace
   k8s:
     host: "{{ server }}"

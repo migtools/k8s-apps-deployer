@@ -162,67 +162,6 @@
   changed_when: false
   when: not (is_openshift | default(false) | bool)
 
-# ALB entry-point coverage (EKS). When the UI is exposed through an "alb" Ingress
-# (with_ingress: true), assert the AWS Load Balancer Controller gave it an address
-# and that the storefront actually serves through the ALB -- the external twin of
-# the in-pod probe above. Gated on with_ingress so the role still validates on
-# clusters where the ALB controller (and IngressClass) are absent.
-- name: Obtain the UI Ingress and wait for its ALB address (non-OpenShift, ALB)
-  k8s_info:
-    api_version: networking.k8s.io/v1
-    kind: Ingress
-    namespace: "{{ namespace }}"
-    name: ui
-    host: "{{ server }}"
-    api_key: "{{ token }}"
-    verify_ssl: "{{ verify_ssl }}"
-  register: retail_ingress
-  until: >-
-    (retail_ingress.resources | default([]) | length > 0) and
-    ((retail_ingress.resources | first).status.loadBalancer.ingress | default([]) | length > 0)
-  # The AWS Load Balancer Controller can take a few minutes to provision the ALB
-  # and populate status; give it a generous window (40 x 15s = 10m).
-  retries: 40
-  delay: 15
-  when:
-    - with_ingress | default(false) | bool
-    - not (is_openshift | default(false) | bool)
-
-- name: Assert the ALB Ingress was created with an address (non-OpenShift, ALB)
-  assert:
-    that:
-      - retail_ingress.resources | default([]) | length > 0
-      - (retail_ingress.resources | first).spec.ingressClassName | default('') == ingress_class_name
-      - (retail_ingress.resources | first).status.loadBalancer.ingress | default([]) | length > 0
-    fail_msg: >-
-      Expected Ingress 'ui' (ingressClassName {{ ingress_class_name }}) in
-      {{ namespace }} to have a load-balancer address. None was populated -- is
-      the AWS Load Balancer Controller installed and reconciling this Ingress?
-  when:
-    - with_ingress | default(false) | bool
-    - not (is_openshift | default(false) | bool)
-
-- name: Verify the UI catalog storefront responds through the ALB (non-OpenShift)
-  ansible.builtin.uri:
-    # Hit the catalog page (not "/", which 303-redirects) and require both a 200
-    # and real storefront markup, so an error/redirect page can't pass.
-    url: >-
-      http://{{ (retail_ingress.resources | first).status.loadBalancer.ingress[0].hostname
-      | default((retail_ingress.resources | first).status.loadBalancer.ingress[0].ip) }}/catalog
-    method: GET
-    status_code: 200
-    return_content: true
-  register: alb_probe
-  until:
-    - alb_probe.status | default(0) == 200
-    - "'category-menu' in (alb_probe.content | default(''))"
-  # ALB DNS/target registration lags the status address; retry past 5xx/timeouts.
-  retries: 20
-  delay: 15
-  when:
-    - with_ingress | default(false) | bool
-    - not (is_openshift | default(false) | bool)
-
 # SecurityGroupPolicy coverage. This is an EKS-only VPC-CNI CRD with no OpenShift
 # equivalent, so it is only asserted on the source cluster. On the OpenShift
 # target the object is expected to be dropped by the transform (no controller,

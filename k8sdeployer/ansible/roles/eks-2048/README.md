@@ -16,8 +16,11 @@ eks-2048
 
 Source: EKS. The `ui` Service is fronted by an `Ingress` with
 `ingressClassName: alb` and `alb.ingress.kubernetes.io/*` annotations, which the
-AWS Load Balancer Controller turns into an internet-facing ALB. On OpenShift the
-role instead creates a `Route`.
+AWS Load Balancer Controller turns into an internet-facing ALB. The role only
+ever deploys this source form — it never creates a `Route` itself. The `Route`
+exists on OpenShift solely as the xks2ocp Crane transform of this `Ingress`, so
+the fixture passes on OpenShift only after an actual migration. Deploying it
+unmodified onto OpenShift leaves no `Route`, and `validate` fails by design.
 
 The EKS→OpenShift regression surface:
 

@@ -14,7 +14,8 @@ replicas: 1
 # point IS the point of this fixture, so it is ON by default. The Ingress object
 # applies cleanly even without the AWS Load Balancer Controller installed -- it
 # simply never gets an address -- and validate only probes the ALB when an
-# address is present. On OpenShift a Route is created instead (see manifest).
+# address is present. The role never deploys a Route itself: on OpenShift the
+# Route only exists as the xks2ocp Crane transform output of this Ingress.
 with_ingress: true
 ingress_class_name: "alb"
 

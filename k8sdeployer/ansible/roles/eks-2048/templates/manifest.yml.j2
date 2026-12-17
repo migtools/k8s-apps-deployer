@@ -6,6 +6,11 @@
 # Everything here migrates cleanly except the entry point: the alb IngressClass
 # and alb.ingress.kubernetes.io/* annotations are AWS-only and must become a
 # Route (or OpenShift-router Ingress) on the target.
+#
+# This is an EKS *source* fixture: it only ever deploys the source form (the alb
+# Ingress). It never deploys a Route itself -- the Route must come solely from the
+# xks2ocp Crane transform, so an unmodified deploy onto OpenShift has no Route and
+# validate fails until the migration actually runs.
 ---
 apiVersion: v1
 kind: Service
@@ -57,25 +62,7 @@ spec:
             requests:
               cpu: 64m
               memory: 64Mi
-{% if is_openshift | default(false) | bool %}
----
-apiVersion: route.openshift.io/v1
-kind: Route
-metadata:
-  name: ui
-  namespace: {{ namespace }}
-  labels:
-    service: ui
-    app.kubernetes.io/part-of: {{ app_name }}
-spec:
-  path: "/"
-  port:
-    targetPort: http
-  to:
-    kind: Service
-    name: ui
-{% endif %}
-{% if with_ingress | default(false) | bool and not (is_openshift | default(false) | bool) %}
+{% if with_ingress | default(false) | bool %}
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
