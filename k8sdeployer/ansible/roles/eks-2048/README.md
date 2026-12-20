@@ -106,11 +106,15 @@ the game loads through that `Route`.
 k8sdeploy validate eks-2048 -n game-2048
 ```
 
-`validate` waits for the UI pod, then probes the game over its external entry
+With `with_ingress: true` (the default), `validate` first waits for the `ui`
+Deployment rollout to complete, then probes the game over its external entry
 point — the **Route** on OpenShift, or the **ALB** address on EKS — requiring
 both HTTP 200 and the `game-container` markup, so an error or redirect page
-cannot pass the check. On EKS it first asserts the `Ingress` was given a
+cannot pass the check. On EKS it also asserts the `Ingress` was given a
 load-balancer address (i.e. the ALB controller reconciled it).
+
+With `with_ingress: false`, `validate` checks only the `ui` Deployment rollout;
+it does not verify a `Route` or an `Ingress`, nor probe the HTTP response.
 
 ## Cleanup
 
