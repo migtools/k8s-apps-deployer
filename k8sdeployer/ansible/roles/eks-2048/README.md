@@ -17,18 +17,26 @@ eks-2048
 Source: EKS. The `ui` Service is fronted by an `Ingress` with
 `ingressClassName: alb` and `alb.ingress.kubernetes.io/*` annotations, which the
 AWS Load Balancer Controller turns into an internet-facing ALB. The role only
-ever deploys this source form — it never creates a `Route` itself. The `Route`
-exists on OpenShift solely as the xks2ocp Crane transform of this `Ingress`, so
-the fixture passes on OpenShift only after an actual migration. Deploying it
-unmodified onto OpenShift leaves no `Route`, and `validate` fails by design.
+ever deploys this source form — it never creates a `Route` itself. Crane has
+**no transform that converts an `alb` Ingress into a `Route`**: a standard
+migration carries the `Ingress` across unchanged (still `ingressClassName: alb`),
+where it is inert on OpenShift. Bridging that gap — authoring a `Route` for the
+`ui` Service — is a manual post-migration step today. The fixture therefore
+passes on OpenShift only once that `Route` exists; a plain export/transform/apply
+(or an unmodified deploy) leaves no `Route`, and `validate` fails by design.
 
 The EKS→OpenShift regression surface:
 
 - **Internet-facing entry (`alb` Ingress)** — the `alb` IngressClass and
-  `alb.ingress.kubernetes.io/*` annotations are AWS-only. The target transform
-  must turn this into a `Route` (or an OpenShift-router Ingress). This is the
-  clean, isolated test of the Ingress transformation path, with no storage or
-  SCC noise around it.
+  `alb.ingress.kubernetes.io/*` annotations are AWS-only and have **no automatic
+  OpenShift equivalent**. No current Crane tooling converts an `Ingress` into a
+  `Route`: `crane-plugin-openshift` only updates existing `Route` objects (no
+  `Ingress` handling), and the dedicated `crane-plugin-xks-to-ocp` plugin is still
+  a skeleton that passes every resource through unchanged — the Ingress-to-Route
+  transform is unimplemented, tracked in the open Crane issue
+  [#1169](https://github.com/konveyor/crane/issues/1169). The migrated app
+  therefore has no working entry point until a `Route` is created by hand. This is
+  the clean, isolated test of that gap, with no storage or SCC noise around it.
 
 Like the other xks2ocp fixtures, this is intentionally **not** an
 OpenShift-source-compatible app; it is a source fixture for the migration path.
@@ -59,38 +67,64 @@ k8sdeploy deploy eks-2048 -n game-2048 -e '{"with_ingress": false}'
 
 ## Export and migrate with Crane
 
-Run the steps in order, keeping **render** (export + transform) separate from
-**apply**, and never deploy the source manifest onto the OpenShift target — the
-`Route` must come from the transform, not from a redeploy. Pin the Crane revision
-and the `xks2ocp` transform plugin build to the versions used for the run and
-record both under [Verification status](#verification-status); this repo does not
+Run the steps in order, keeping the **render** phase (`crane export` →
+`crane transform` → `crane apply`, which only writes files into an output
+directory) separate from the **cluster apply** (`kubectl apply` against the
+target). `crane apply` does *not* contact a cluster and takes no `--context`; it
+applies the transforms to the exported resources and saves the result. Pin the
+Crane revision and any transform plugins to the versions used for the run and
+record them under [Verification status](#verification-status); this repo does not
 pin a central version.
+
+**Expected Crane behavior — and the gap this fixture tests:** Crane migrates the
+`Ingress` by preserving its kind. There is **no Crane transform that converts an
+`alb` Ingress into an OpenShift `Route`** today — not the built-in plugins, not
+`crane-plugin-openshift` (it only updates existing `Route` objects), and not the
+dedicated `crane-plugin-xks-to-ocp`, whose main branch is a skeleton that passes
+every resource through unchanged (the Ingress-to-Route transform is unimplemented,
+tracked in open Crane issue [#1169](https://github.com/konveyor/crane/issues/1169)).
+So the rendered bundle still contains the `Ingress` unchanged, still
+`ingressClassName: alb`, and it is inert once on OpenShift. Creating a `Route` for
+the `ui` Service is therefore a manual post-migration step (step 6 below) until
+that plugin implements the conversion.
 
 ```bash
 # 1. Export the source namespace from the EKS context.
 crane export --namespace game-2048 --export-dir ./export \
   --context <eks-source-context>
 
-# 2. Transform. The xks2ocp plugin must be installed/enabled so Crane rewrites
-#    the alb Ingress (ingressClassName: alb + alb.ingress.kubernetes.io/*
-#    annotations) into an OpenShift Route. No fixture-specific flags required.
+# 2. Transform. The intended plugin for this fixture is crane-plugin-xks-to-ocp,
+#    but its main branch is a pass-through skeleton (Crane issue #1169), so it does
+#    NOT rewrite the alb Ingress into a Route; crane-plugin-openshift does not
+#    either. The Ingress passes through unchanged.
 crane transform --export-dir ./export --transform-dir ./transform
 
-# 3. Confirm the render produced a Route before touching the target.
-grep -rl "kind: Route" ./transform
+# 3. Render the transformed manifests into an output directory. `crane apply`
+#    only writes files; it never contacts a cluster (no --context).
+crane apply --transform-dir ./transform --output-dir ./output
 
-# 4. Apply only the transformed output to the OpenShift destination.
-crane apply --transform-dir ./transform --context <ocp-target-context>
+# 4. Confirm the gap: the rendered bundle still carries the Ingress, not a Route.
+grep -rl "kind: Ingress" ./output   # present
+grep -rl "kind: Route"   ./output   # expected: no match
+
+# 5. Apply the rendered bundle to the OpenShift target with kubectl, selecting
+#    the target context explicitly.
+kubectl apply -f ./output --context <ocp-target-context>
+
+# 6. Bridge the gap: the migration produced no Route, so create one for the ui
+#    Service by hand. This is the manual step the fixture exercises.
+oc -n game-2048 expose service ui --name ui
 ```
 
-The target `Route` exists solely as the step-2 transform output; the source
-`alb` Ingress is never applied to OpenShift.
+Never deploy the source manifest onto the OpenShift target to "get a Route" —
+that defeats the test. The `Route` must be created as an explicit post-migration
+step, because the migration itself does not produce one.
 
 ## Expected OpenShift changes
 
 | Resource | Source (EKS) | Target (OpenShift) |
 | --- | --- | --- |
-| UI entry point | `alb` Ingress | `Route` |
+| UI entry point | `alb` Ingress | `alb` Ingress migrated as-is (inert); a `Route` must be added manually — Crane does not convert it |
 
 ## Validate
 

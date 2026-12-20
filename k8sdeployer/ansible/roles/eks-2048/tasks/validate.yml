@@ -12,10 +12,13 @@
   # Gate on the Deployment's own rollout status, not on any single Running pod:
   # a pod selector would also match a still-healthy pod from the PREVIOUS
   # revision and report success before the new image rolls out (and would only
-  # inspect one of N replicas). Requiring the controller to have observed this
+  # inspect one of N replicas). Require the controller to have observed this
   # revision (observedGeneration) and the new revision's updated/ready replicas
-  # to reach the desired count keeps the first deploy passing while a stuck
-  # rollout times out instead of being accepted on an old pod.
+  # to reach the desired count. readyReplicas counts ready pods of ANY revision,
+  # so with maxUnavailable=0 an old ready pod alongside an unready new pod can
+  # satisfy updated==ready==spec; also requiring total replicas==spec excludes
+  # those leftover old pods, so success means the new revision is fully rolled
+  # out. The first deploy still passes; a stuck rollout times out.
   until: >-
     (ui_deploy.resources | default([]) | length > 0) and
     ((ui_deploy.resources[0].status.observedGeneration | default(-1)) >=
@@ -23,6 +26,8 @@
     ((ui_deploy.resources[0].status.updatedReplicas | default(0)) ==
      (ui_deploy.resources[0].spec.replicas | default(0))) and
     ((ui_deploy.resources[0].status.readyReplicas | default(0)) ==
+     (ui_deploy.resources[0].spec.replicas | default(0))) and
+    ((ui_deploy.resources[0].status.replicas | default(0)) ==
      (ui_deploy.resources[0].spec.replicas | default(0)))
   retries: 30
   delay: 10
@@ -38,7 +43,9 @@
     api_key: "{{ token }}"
     verify_ssl: "{{ verify_ssl }}"
   register: route
-  when: is_openshift | default(false) | bool
+  when:
+    - with_ingress | default(false) | bool
+    - is_openshift | default(false) | bool
 
 - name: Assert the UI Route was created on the OpenShift target
   assert:
@@ -49,7 +56,9 @@
       Expected an OpenShift Route named 'ui' with an admitted host in
       {{ namespace }} after migration, but none was found. The ALB Ingress entry
       point did not transform into a Route.
-  when: is_openshift | default(false) | bool
+  when:
+    - with_ingress | default(false) | bool
+    - is_openshift | default(false) | bool
 
 - name: Verify the 2048 game loads through the Route (OpenShift only)
   ansible.builtin.uri:
@@ -65,7 +74,9 @@
     - "'game-container' in (route_probe.content | default(''))"
   retries: 10
   delay: 15
-  when: is_openshift | default(false) | bool
+  when:
+    - with_ingress | default(false) | bool
+    - is_openshift | default(false) | bool
 
 # ----------------------------- EKS (ALB Ingress) ----------------------------
 - name: Obtain the 2048 UI Ingress and wait for its ALB address (non-OpenShift)

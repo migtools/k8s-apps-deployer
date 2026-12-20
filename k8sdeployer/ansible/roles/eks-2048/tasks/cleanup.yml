@@ -7,9 +7,10 @@
     api_key: "{{ token }}"
     verify_ssl: "{{ verify_ssl }}"
 
-# The Route is not part of the deploy manifest (it only exists on OpenShift as the
-# xks2ocp migration output), so remove it explicitly for non-admin cleanup where
-# the namespace is not deleted.
+# The Route is not part of the deploy manifest (on OpenShift it is created
+# manually post-migration, since Crane does not convert the alb Ingress into a
+# Route), so remove it explicitly for non-admin cleanup where the namespace is
+# not deleted.
 - name: Remove the migrated UI Route (OpenShift only)
   k8s:
     state: absent

@@ -5,12 +5,13 @@
 #
 # Everything here migrates cleanly except the entry point: the alb IngressClass
 # and alb.ingress.kubernetes.io/* annotations are AWS-only and must become a
-# Route (or OpenShift-router Ingress) on the target.
+# Route on the target (created manually -- Crane does not convert the Ingress).
 #
 # This is an EKS *source* fixture: it only ever deploys the source form (the alb
-# Ingress). It never deploys a Route itself -- the Route must come solely from the
-# xks2ocp Crane transform, so an unmodified deploy onto OpenShift has no Route and
-# validate fails until the migration actually runs.
+# Ingress). It never deploys a Route itself. Crane does not convert an alb Ingress
+# into a Route (no built-in transform or plugin does), so after migration the
+# Route must be created manually on OpenShift. An unmodified deploy onto OpenShift
+# therefore has no Route and validate fails until that gap is bridged.
 ---
 apiVersion: v1
 kind: Service
