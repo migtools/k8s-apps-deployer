@@ -1,19 +1,29 @@
 ---
-- name: Wait for the 2048 UI pod to be ready
+- name: Wait for the 2048 UI Deployment rollout to complete
   k8s_info:
-    kind: Pod
+    api_version: apps/v1
+    kind: Deployment
     namespace: "{{ namespace }}"
-    label_selectors:
-      - service=ui
-    field_selectors:
-      - status.phase=Running
+    name: ui
     host: "{{ server }}"
     api_key: "{{ token }}"
     verify_ssl: "{{ verify_ssl }}"
-  register: ui_pod
+  register: ui_deploy
+  # Gate on the Deployment's own rollout status, not on any single Running pod:
+  # a pod selector would also match a still-healthy pod from the PREVIOUS
+  # revision and report success before the new image rolls out (and would only
+  # inspect one of N replicas). Requiring the controller to have observed this
+  # revision (observedGeneration) and the new revision's updated/ready replicas
+  # to reach the desired count keeps the first deploy passing while a stuck
+  # rollout times out instead of being accepted on an old pod.
   until: >-
-    ui_pod.resources | length >= 1 and
-    ui_pod.resources[0].status.containerStatuses[0].ready | default(false)
+    (ui_deploy.resources | default([]) | length > 0) and
+    ((ui_deploy.resources[0].status.observedGeneration | default(-1)) >=
+     (ui_deploy.resources[0].metadata.generation | default(0))) and
+    ((ui_deploy.resources[0].status.updatedReplicas | default(0)) ==
+     (ui_deploy.resources[0].spec.replicas | default(0))) and
+    ((ui_deploy.resources[0].status.readyReplicas | default(0)) ==
+     (ui_deploy.resources[0].spec.replicas | default(0)))
   retries: 30
   delay: 10
 

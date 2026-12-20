@@ -6,8 +6,10 @@
 # internet-facing entry point (ALB Ingress on EKS -> Route on OpenShift).
 app_name: eks-2048
 
-# public.ecr.aws image used by the AWS ALB workshop; nginx serving the game on 80.
-image: "public.ecr.aws/l6m2t8p7/docker-2048:latest"
+# 2048 game served by nginx on port 80. KubeSphere's maintained demo image,
+# published with a modern (schema 2) manifest so it pulls on containerd >= 2.1
+# (the classic alexwhen/docker-2048 is a schema 1 image and no longer pullable).
+image: "docker.io/kubespheredev/2048:latest"
 replicas: 1
 
 # UI exposure. Unlike eks-retail-store (where ingress is optional), the ALB entry

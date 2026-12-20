@@ -7,7 +7,7 @@ from typing import Optional
 import kubernetes
 from kubernetes.client import Configuration
 from openshift.dynamic import DynamicClient
-from openshift.dynamic.exceptions import NotFoundError
+from openshift.dynamic.exceptions import NotFoundError, ResourceNotFoundError
 
 logger = logging.getLogger(__name__)
 
@@ -215,13 +215,31 @@ class ClusterConnection:
             raise
     
     def is_openshift(self) -> bool:
-        """Check if cluster is OpenShift"""
+        """Check if cluster is OpenShift.
+
+        Returns True when the OpenShift Project API is present, and False only
+        when discovery positively confirms it is absent (a genuine, reachable
+        non-OpenShift cluster). Any other failure - connection, SSL, auth or
+        other transient discovery error - is inconclusive and is re-raised
+        rather than reported as False, so callers do not mistake "could not
+        determine" for "confirmed non-OpenShift". This matters for cleanup,
+        where a false negative would skip deleting the migrated Route and leave
+        it orphaned on an OpenShift cluster.
+        """
         try:
             # Try to get OpenShift API resources
             self.client.resources.get(api_version='project.openshift.io/v1', kind='Project')
             return True
-        except Exception:
+        except (NotFoundError, ResourceNotFoundError):
+            # Discovery succeeded; the OpenShift Project API is genuinely absent.
             return False
+        except Exception as e:
+            # Inconclusive (connection/SSL/auth/transient). Do not silently
+            # downgrade to non-OpenShift; surface it so the operation fails.
+            logger.error(
+                f"Could not determine whether {self.server} is OpenShift: {e}"
+            )
+            raise
     
     def get_version(self) -> str:
         """Get cluster version"""

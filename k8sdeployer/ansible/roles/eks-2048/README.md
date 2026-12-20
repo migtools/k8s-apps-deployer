@@ -38,7 +38,7 @@ OpenShift-source-compatible app; it is a source fixture for the migration path.
 - **The AWS Load Balancer Controller must be installed** on the EKS cluster for
   the ALB to provision (Helm + IRSA). Without it the `Ingress` object still
   applies cleanly but never gets an address, and `validate` cannot probe the ALB.
-- Egress to `public.ecr.aws` for the image.
+- Egress to `docker.io` for the image.
 - Cluster-admin for the namespace lifecycle, or set `non_admin_user: true` to
   deploy into an existing namespace.
 
@@ -59,8 +59,32 @@ k8sdeploy deploy eks-2048 -n game-2048 -e '{"with_ingress": false}'
 
 ## Export and migrate with Crane
 
-Export the namespace, run the transform, and apply to the OpenShift destination
-per the standard crane pipeline. No fixture-specific flags required.
+Run the steps in order, keeping **render** (export + transform) separate from
+**apply**, and never deploy the source manifest onto the OpenShift target — the
+`Route` must come from the transform, not from a redeploy. Pin the Crane revision
+and the `xks2ocp` transform plugin build to the versions used for the run and
+record both under [Verification status](#verification-status); this repo does not
+pin a central version.
+
+```bash
+# 1. Export the source namespace from the EKS context.
+crane export --namespace game-2048 --export-dir ./export \
+  --context <eks-source-context>
+
+# 2. Transform. The xks2ocp plugin must be installed/enabled so Crane rewrites
+#    the alb Ingress (ingressClassName: alb + alb.ingress.kubernetes.io/*
+#    annotations) into an OpenShift Route. No fixture-specific flags required.
+crane transform --export-dir ./export --transform-dir ./transform
+
+# 3. Confirm the render produced a Route before touching the target.
+grep -rl "kind: Route" ./transform
+
+# 4. Apply only the transformed output to the OpenShift destination.
+crane apply --transform-dir ./transform --context <ocp-target-context>
+```
+
+The target `Route` exists solely as the step-2 transform output; the source
+`alb` Ingress is never applied to OpenShift.
 
 ## Expected OpenShift changes
 
@@ -92,9 +116,15 @@ Removes all resources and (in admin mode) the namespace.
 
 | Step | Status |
 | --- | --- |
-| Deploy on EKS source (with ALB controller) | Not run |
+| Deploy on EKS source | Pass (2026-12-18, EKS us-east-1) |
+| Validate (ALB) on EKS source | Not run (no ALB controller on test cluster) |
 | Export/transform/apply with Crane | Not run |
 | Validate (Route) on OpenShift | Not run |
 
-Template rendering and multi-document YAML validity verified locally across
+Deploy was verified on an EKS cluster (us-east-1, containerd >= 2.1): the `ui`
+pod reaches `1/1 Running` on `docker.io/kubespheredev/2048:latest`, and an
+in-cluster probe of the `ui` Service returns HTTP 200 with the `game-container`
+markup. The ALB `validate` path was not exercised because the test cluster has
+no AWS Load Balancer Controller, so the Ingress never gets an address. Template
+rendering and multi-document YAML validity were also verified locally across
 `is_openshift` / `with_ingress` combinations.
