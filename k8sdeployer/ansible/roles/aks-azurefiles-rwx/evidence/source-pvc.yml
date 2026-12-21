@@ -1,0 +1,21 @@
+# Sanitized excerpt from the AKS export. The source binding is evidence only.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: aks-azurefiles-rwx
+  namespace: aks-azurefiles-rwx-smoke
+  annotations:
+    pv.kubernetes.io/bind-completed: "yes"
+    pv.kubernetes.io/bound-by-controller: "yes"
+    volume.kubernetes.io/storage-provisioner: file.csi.azure.com
+spec:
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 5Gi
+  storageClassName: azurefile-csi
+  volumeMode: Filesystem
+  volumeName: pvc-redacted
+status:
+  phase: Bound

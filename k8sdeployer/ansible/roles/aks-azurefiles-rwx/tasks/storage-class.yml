@@ -1,0 +1,21 @@
+---
+- name: Require an explicit StorageClass name
+  ansible.builtin.assert:
+    that: aks_azurefiles_storage_class | trim | length > 0
+
+- name: Look up the existing source StorageClass
+  kubernetes.core.k8s_info:
+    api_version: storage.k8s.io/v1
+    kind: StorageClass
+    name: "{{ aks_azurefiles_storage_class }}"
+  register: aks_azurefiles_class
+  no_log: true
+
+- name: Require an Azure Files SMB StorageClass
+  ansible.builtin.assert:
+    that:
+      - aks_azurefiles_class.resources | length == 1
+      - aks_azurefiles_class.resources[0].provisioner == 'file.csi.azure.com'
+      - (aks_azurefiles_class.resources[0].parameters | default({})).protocol | default('smb') | lower == 'smb'
+    fail_msg: >-
+      StorageClass {{ aks_azurefiles_storage_class }} must exist and use file.csi.azure.com with SMB.

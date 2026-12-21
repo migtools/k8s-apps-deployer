@@ -1,0 +1,13 @@
+---
+- name: Compare both original SHA-256 checksums as the application user in each replica
+  kubernetes.core.k8s_exec:
+    namespace: "{{ namespace }}"
+    pod: "{{ item }}"
+    container: fixture
+    command: >-
+      /bin/sh -ec {{ ('test "$(id -u)" -ne 0; cd /mnt/azure; printf "%s\\n" '
+        ~ (lookup('ansible.builtin.file', 'SHA256SUMS') | quote) ~ ' | sha256sum -c -') | quote }}
+  register: aks_azurefiles_checksums
+  changed_when: false
+  failed_when: aks_azurefiles_checksums.rc | default(1) != 0
+  loop: "{{ aks_azurefiles_pod_names }}"
