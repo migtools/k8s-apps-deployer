@@ -1,0 +1,31 @@
+---
+# AWS "2048" game - the canonical AWS Load Balancer Controller sample, used here
+# as the cheapest possible EKS->OpenShift ingress smoke test. A single stateless
+# Deployment + Service fronted by an "alb" IngressClass Ingress. No database, no
+# PVC, no hard-coded UID: the only migration surface it exercises is the
+# internet-facing entry point (ALB Ingress on EKS; Crane does not convert it, so
+# a Route must be created by hand on OpenShift).
+app_name: eks-2048
+
+# 2048 game served by nginx on port 80. KubeSphere's maintained demo image,
+# published with a modern (schema 2) manifest so it pulls on containerd >= 2.1
+# (the classic alexwhen/docker-2048 is a schema 1 image and no longer pullable).
+image: "docker.io/kubespheredev/2048:latest"
+replicas: 1
+
+# UI exposure. Unlike eks-retail-store (where ingress is optional), the ALB entry
+# point IS the point of this fixture, so it is ON by default. The Ingress object
+# applies cleanly even without the AWS Load Balancer Controller installed -- it
+# simply never gets an address -- and validate only probes the ALB when an
+# address is present. The role never deploys a Route itself, and Crane does not
+# convert an alb Ingress into a Route, so on OpenShift the Route must be created
+# manually as a post-migration step (see the role README).
+with_ingress: true
+ingress_class_name: "alb"
+
+# Set true when deploying as a non cluster-admin user (skips Namespace lifecycle).
+non_admin_user: false
+
+with_deploy: false
+with_validate: false
+with_cleanup: false

@@ -1,0 +1,54 @@
+---
+- name: Ensure namespace exists
+  k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: "{{ namespace }}"
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+  when: not non_admin_user | bool
+
+- name: Deploy the 2048 resources
+  k8s:
+    state: present
+    definition: "{{ lookup('template', 'manifest.yml.j2') | from_yaml_all | list }}"
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+
+- name: Wait for the 2048 UI Deployment rollout to complete
+  k8s_info:
+    api_version: apps/v1
+    kind: Deployment
+    namespace: "{{ namespace }}"
+    name: ui
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+  register: ui_deploy
+  # Gate on the Deployment's own rollout status, not on any single Running pod:
+  # a pod selector would also match a still-healthy pod from the PREVIOUS
+  # revision and report success before the new image rolls out (and would only
+  # inspect one of N replicas). Require the controller to have observed this
+  # revision (observedGeneration) and the new revision's updated/ready replicas
+  # to reach the desired count. readyReplicas counts ready pods of ANY revision,
+  # so with maxUnavailable=0 an old ready pod alongside an unready new pod can
+  # satisfy updated==ready==spec; also requiring total replicas==spec excludes
+  # those leftover old pods, so success means the new revision is fully rolled
+  # out. The first deploy still passes; a stuck rollout times out.
+  until: >-
+    (ui_deploy.resources | default([]) | length > 0) and
+    ((ui_deploy.resources[0].status.observedGeneration | default(-1)) >=
+     (ui_deploy.resources[0].metadata.generation | default(0))) and
+    ((ui_deploy.resources[0].status.updatedReplicas | default(0)) ==
+     (ui_deploy.resources[0].spec.replicas | default(0))) and
+    ((ui_deploy.resources[0].status.readyReplicas | default(0)) ==
+     (ui_deploy.resources[0].spec.replicas | default(0))) and
+    ((ui_deploy.resources[0].status.replicas | default(0)) ==
+     (ui_deploy.resources[0].spec.replicas | default(0)))
+  retries: 30
+  delay: 10

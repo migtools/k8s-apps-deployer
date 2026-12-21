@@ -1,0 +1,134 @@
+---
+- name: Wait for the 2048 UI Deployment rollout to complete
+  k8s_info:
+    api_version: apps/v1
+    kind: Deployment
+    namespace: "{{ namespace }}"
+    name: ui
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+  register: ui_deploy
+  # Gate on the Deployment's own rollout status, not on any single Running pod:
+  # a pod selector would also match a still-healthy pod from the PREVIOUS
+  # revision and report success before the new image rolls out (and would only
+  # inspect one of N replicas). Require the controller to have observed this
+  # revision (observedGeneration) and the new revision's updated/ready replicas
+  # to reach the desired count. readyReplicas counts ready pods of ANY revision,
+  # so with maxUnavailable=0 an old ready pod alongside an unready new pod can
+  # satisfy updated==ready==spec; also requiring total replicas==spec excludes
+  # those leftover old pods, so success means the new revision is fully rolled
+  # out. The first deploy still passes; a stuck rollout times out.
+  until: >-
+    (ui_deploy.resources | default([]) | length > 0) and
+    ((ui_deploy.resources[0].status.observedGeneration | default(-1)) >=
+     (ui_deploy.resources[0].metadata.generation | default(0))) and
+    ((ui_deploy.resources[0].status.updatedReplicas | default(0)) ==
+     (ui_deploy.resources[0].spec.replicas | default(0))) and
+    ((ui_deploy.resources[0].status.readyReplicas | default(0)) ==
+     (ui_deploy.resources[0].spec.replicas | default(0))) and
+    ((ui_deploy.resources[0].status.replicas | default(0)) ==
+     (ui_deploy.resources[0].spec.replicas | default(0)))
+  retries: 30
+  delay: 10
+
+# ---------------------------- OpenShift (Route) ----------------------------
+- name: Obtain the 2048 UI Route (OpenShift only)
+  k8s_info:
+    api_version: route.openshift.io/v1
+    kind: Route
+    namespace: "{{ namespace }}"
+    name: ui
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+  register: route
+  when:
+    - with_ingress | default(false) | bool
+    - is_openshift | default(false) | bool
+
+- name: Assert the UI Route was created on the OpenShift target
+  assert:
+    that:
+      - route.resources | default([]) | length > 0
+      - (route.resources | first).spec.host | default('') | length > 0
+    fail_msg: >-
+      Expected an OpenShift Route named 'ui' with an admitted host in
+      {{ namespace }} after migration, but none was found. The ALB Ingress entry
+      point did not transform into a Route.
+  when:
+    - with_ingress | default(false) | bool
+    - is_openshift | default(false) | bool
+
+- name: Verify the 2048 game loads through the Route (OpenShift only)
+  ansible.builtin.uri:
+    # Require both a 200 and real game markup, so an error/redirect page
+    # (which curl -f alone would accept) cannot pass the check.
+    url: "http://{{ (route.resources | first).spec.host }}/"
+    method: GET
+    status_code: 200
+    return_content: true
+  register: route_probe
+  until:
+    - route_probe.status | default(0) == 200
+    - "'game-container' in (route_probe.content | default(''))"
+  retries: 10
+  delay: 15
+  when:
+    - with_ingress | default(false) | bool
+    - is_openshift | default(false) | bool
+
+# ----------------------------- EKS (ALB Ingress) ----------------------------
+- name: Obtain the 2048 UI Ingress and wait for its ALB address (non-OpenShift)
+  k8s_info:
+    api_version: networking.k8s.io/v1
+    kind: Ingress
+    namespace: "{{ namespace }}"
+    name: ui
+    host: "{{ server }}"
+    api_key: "{{ token }}"
+    verify_ssl: "{{ verify_ssl }}"
+  register: ingress
+  until: >-
+    (ingress.resources | default([]) | length > 0) and
+    ((ingress.resources | first).status.loadBalancer.ingress | default([]) | length > 0)
+  # The AWS Load Balancer Controller can take a few minutes to provision the ALB
+  # and populate status; give it a generous window (40 x 15s = 10m).
+  retries: 40
+  delay: 15
+  when:
+    - with_ingress | default(false) | bool
+    - not (is_openshift | default(false) | bool)
+
+- name: Assert the ALB Ingress was created with an address (non-OpenShift)
+  assert:
+    that:
+      - ingress.resources | default([]) | length > 0
+      - (ingress.resources | first).spec.ingressClassName | default('') == ingress_class_name
+      - (ingress.resources | first).status.loadBalancer.ingress | default([]) | length > 0
+    fail_msg: >-
+      Expected Ingress 'ui' (ingressClassName {{ ingress_class_name }}) in
+      {{ namespace }} to have a load-balancer address. None was populated -- is
+      the AWS Load Balancer Controller installed and reconciling this Ingress?
+  when:
+    - with_ingress | default(false) | bool
+    - not (is_openshift | default(false) | bool)
+
+- name: Verify the 2048 game loads through the ALB (non-OpenShift)
+  ansible.builtin.uri:
+    url: >-
+      http://{{ (ingress.resources | first).status.loadBalancer.ingress[0].hostname
+      | default((ingress.resources | first).status.loadBalancer.ingress[0].ip) }}/
+    method: GET
+    status_code: 200
+    return_content: true
+  register: alb_probe
+  until:
+    - alb_probe.status | default(0) == 200
+    - "'game-container' in (alb_probe.content | default(''))"
+  # ALB DNS/target registration lags the status address; retry past 5xx/timeouts.
+  retries: 20
+  delay: 15
+  when:
+    - with_ingress | default(false) | bool
+    - not (is_openshift | default(false) | bool)
