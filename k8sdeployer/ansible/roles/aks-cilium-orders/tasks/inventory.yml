@@ -1,0 +1,13 @@
+---
+- name: Look up fixture objects by name
+  kubernetes.core.k8s_info:
+    api_version: "{{ item.apiVersion }}"
+    kind: "{{ item.kind }}"
+    name: "{{ item.metadata.name }}"
+    namespace: "{{ namespace }}"
+    hidden_fields: [data, metadata.annotations, metadata.managedFields]
+  register: aks_cilium_orders_inventory
+  loop: "{{ [aks_cilium_orders_secret] + aks_cilium_orders_source }}"
+  loop_control:
+    label: "{{ item.kind }}/{{ item.metadata.name }}"
+  when: item.kind != 'CiliumNetworkPolicy' or aks_cilium_orders_api.api_found

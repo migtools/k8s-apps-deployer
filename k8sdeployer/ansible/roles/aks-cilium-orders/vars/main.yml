@@ -1,0 +1,31 @@
+---
+aks_cilium_orders_label: app.kubernetes.io/part-of
+aks_cilium_orders_owner: aks-cilium-orders
+aks_cilium_orders_source: "{{ lookup('ansible.builtin.file', 'source.yml') | from_yaml_all | list }}"
+aks_cilium_orders_secret:
+  apiVersion: v1
+  kind: Secret
+  metadata:
+    name: aks-cilium-orders
+    labels: {app.kubernetes.io/part-of: aks-cilium-orders}
+aks_cilium_orders_workloads:
+  - aks-cilium-orders-postgresql
+  - aks-cilium-orders-api
+aks_cilium_orders_permissions:
+  - {resource: deployments, group: apps, actions: [deploy], verbs: [get, create, patch]}
+  - {resource: services, actions: [deploy], verbs: [get, create, patch]}
+  - {resource: configmaps, actions: [deploy], verbs: [get, create, patch]}
+  - {resource: secrets, actions: [deploy], verbs: [get, create]}
+  - {resource: ciliumnetworkpolicies, group: cilium.io, actions: [deploy], verbs: [create, patch]}
+  - {resource: ciliumnetworkpolicies, group: cilium.io, actions: [deploy, validate], verbs: [get, list]}
+  - {resource: networkpolicies, group: networking.k8s.io, actions: [deploy, validate], verbs: [list]}
+  - {resource: deployments, group: apps, actions: [validate], verbs: [get]}
+  - {resource: jobs, group: batch, actions: [validate], verbs: [create, get, delete]}
+  - {resource: pods, actions: [validate], verbs: [get, list]}
+  - {resource: pods, subresource: log, actions: [validate], verbs: [get]}
+  - {resource: deployments, group: apps, actions: [remove], verbs: [get, delete]}
+  - {resource: services, actions: [remove], verbs: [get, delete]}
+  - {resource: configmaps, actions: [remove], verbs: [get, delete]}
+  - {resource: secrets, actions: [remove], verbs: [get, delete]}
+  - {resource: ciliumnetworkpolicies, group: cilium.io, actions: [remove], verbs: [get, delete]}
+  - {resource: jobs, group: batch, actions: [remove], verbs: [list, get, delete]}
